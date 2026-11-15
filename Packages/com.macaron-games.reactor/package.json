@@ -1,0 +1,15 @@
+{
+  "author": {
+    "name": "Gyu Song",
+    "url": "https://github.com/songkyoo"
+  },
+  "dependencies": {
+    "com.cysharp.unitask": "2.5.11"
+  },
+  "displayName": "Reactor",
+  "license": "Unlicense",
+  "licensesUrl": "https://unlicense.org/",
+  "name": "com.macaron-games.reactor",
+  "unity": "6000.0",
+  "version": "0.0.0"
+}
