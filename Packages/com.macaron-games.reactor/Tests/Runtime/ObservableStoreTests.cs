@@ -1,0 +1,333 @@
+// ReSharper disable AccessToDisposedClosure
+// ReSharper disable DisposeOnUsingVariable
+
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
+using NUnit.Framework;
+using R3;
+
+namespace Macaron.Reactor.Tests
+{
+    public sealed class ObservableStoreTests
+    {
+        [Test]
+        public void State_WhenSubscribedAfterDispatch_ReplaysLatestAndPublishesEqualCommits()
+        {
+            using var store = new ObservableStore<int, int>(
+                update: static (_, intent) => TransitionResult<int>.Commit(intent),
+                initialState: 0
+            );
+            var states = new List<int>();
+
+            store.Dispatch(2);
+
+            using var subscription = store.State.Subscribe(states.Add);
+
+            store.Dispatch(2);
+
+            Assert.That(store.State.CurrentValue, Is.EqualTo(2));
+            Assert.That(states, Is.EqualTo(new[] { 2, 2 }));
+        }
+
+        [Test]
+        public void State_WhenSubscribedDuringCommitNotification_ReceivesThatStateOnce()
+        {
+            using var store = new ObservableStore<int, int>(
+                update: static (_, intent) => TransitionResult<int>.Commit(intent),
+                initialState: 0
+            );
+            var states = new List<int>();
+            using var nestedSubscription = new SingleAssignmentDisposable();
+            using var existingSubscription = store.State.Subscribe(state =>
+            {
+                if (state == 1)
+                {
+                    nestedSubscription.Disposable = store.State.Subscribe(states.Add);
+                }
+            });
+
+            store.Dispatch(1);
+            store.Dispatch(2);
+
+            Assert.That(states, Is.EqualTo(new[] { 1, 2 }));
+        }
+
+        [Test]
+        public void State_WhenInitialObserverDispatches_RegistersBeforePublishingStateAndEffects()
+        {
+            using var store = new ObservableStore<int, int, int>(
+                update: static (_, intent, emitEffect) =>
+                {
+                    emitEffect(intent);
+                    return TransitionResult<int, int>.Commit(intent);
+                },
+                initialState: 0
+            );
+            var notifications = new List<string>();
+            using var effects = store.Effects.Subscribe(effect => notifications.Add($"Effect {effect}"));
+            using var states = store.State.Subscribe(state =>
+            {
+                notifications.Add($"State {state}");
+
+                if (state == 0)
+                {
+                    store.Dispatch(1);
+                    notifications.Add($"After dispatch {store.State.CurrentValue}");
+                }
+            });
+
+            Assert.That(store.State.CurrentValue, Is.EqualTo(1));
+            Assert.That(notifications, Is.EqualTo(new[] { "State 0", "After dispatch 0", "State 1", "Effect 1" }));
+        }
+
+        [Test]
+        public void State_WhenInitialObserverSubscribesAgain_WaitsForTheOuterSubscription()
+        {
+            using var store = new ObservableStore<int, int>(
+                update: static (_, intent) => TransitionResult<int>.Commit(intent),
+                initialState: 0
+            );
+            var outerStates = new List<int>();
+            var nestedStates = new List<int>();
+            using var outerSubscription = store.State.Subscribe(state =>
+            {
+                outerStates.Add(state);
+
+                if (state == 0)
+                {
+                    using var nestedSubscription = store.State.Subscribe(nestedState =>
+                    {
+                        nestedStates.Add(nestedState);
+                        store.Dispatch(1);
+                    });
+                }
+            });
+
+            Assert.That(outerStates, Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(nestedStates, Is.EqualTo(new[] { 0 }));
+        }
+
+        [Test]
+        public void State_WhenInitialObserverCompletesPendingCommand_RegistersBeforePublishingFollowUp()
+        {
+            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completion.Task);
+            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            using var store = new ObservableStore<int, int>(
+                update: (_, intent) => TransitionResult<int>.Commit(intent, then: operation),
+                initialState: 0
+            );
+            var states = new List<int>();
+
+            store.Dispatch(1);
+
+            using var subscription = store.State.Subscribe(state =>
+            {
+                states.Add(state);
+
+                if (state == 1)
+                {
+                    completion.TrySetResult(followUp);
+                }
+            });
+
+            Assert.That(store.State.CurrentValue, Is.EqualTo(11));
+            Assert.That(states, Is.EqualTo(new[] { 1, 11 }));
+        }
+
+        [Test]
+        public void Effects_WhenSubscribedAfterAnEmission_ReceivesOnlyNewEffectsUntilUnsubscribed()
+        {
+            using var store = new ObservableStore<int, int, int>(
+                update: static (_, intent, emitEffect) =>
+                {
+                    emitEffect(intent);
+                    return default;
+                },
+                initialState: 0
+            );
+            var allEffects = new List<int>();
+            var laterEffects = new List<int>();
+            using var all = store.Effects.Subscribe(allEffects.Add);
+
+            store.Dispatch(1);
+
+            using (store.Effects.Subscribe(laterEffects.Add))
+            {
+                store.Dispatch(2);
+            }
+
+            store.Dispatch(3);
+
+            Assert.That(allEffects, Is.EqualTo(new[] { 1, 2, 3 }));
+            Assert.That(laterEffects, Is.EqualTo(new[] { 2 }));
+        }
+
+        [Test]
+        public void Dispose_CompletesBothStreamsForCurrentAndLateSubscribers()
+        {
+            using var store = new ObservableStore<int, int, int>(
+                update: static (_, intent) => TransitionResult<int, int>.Commit(intent),
+                initialState: 0
+            );
+            var stateCompletions = new List<Result>();
+            var effectCompletions = new List<Result>();
+            var lateStates = new List<int>();
+            var lateEffects = new List<int>();
+            using var state = store.State.Subscribe(_ => { }, stateCompletions.Add);
+            using var effects = store.Effects.Subscribe(_ => { }, effectCompletions.Add);
+
+            store.Dispatch(2);
+            store.Dispose();
+
+            using var lateState = store.State.Subscribe(lateStates.Add, stateCompletions.Add);
+            using var lateEffect = store.Effects.Subscribe(lateEffects.Add, effectCompletions.Add);
+
+            Assert.That(store.State.CurrentValue, Is.EqualTo(2));
+            Assert.That(stateCompletions, Is.EqualTo(new[] { Result.Success, Result.Success }));
+            Assert.That(effectCompletions, Is.EqualTo(new[] { Result.Success, Result.Success }));
+            Assert.That(lateStates, Is.EqualTo(new[] { 2 }));
+            Assert.That(lateEffects, Is.Empty);
+        }
+
+        [Test]
+        public void Dispose_ReleasesEffectSubscriberWhileEffectsIsStillReachable()
+        {
+            using var store = new ObservableStore<int, int, int>(
+                update: static (_, _) => default,
+                initialState: 0
+            );
+            var effects = store.Effects;
+            var subscriber = SubscribeWithList(effects);
+
+            store.Dispose();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var isSubscriberAlive = subscriber.TryGetTarget(out _);
+
+            GC.KeepAlive(effects);
+
+            Assert.That(isSubscriberAlive, Is.False);
+
+            #region Local Functions
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static WeakReference<List<int>> SubscribeWithList(Observable<int> source)
+            {
+                var receivedEffects = new List<int>();
+
+                source.Subscribe(receivedEffects.Add);
+
+                return new WeakReference<List<int>>(receivedEffects);
+            }
+            #endregion
+        }
+
+        [Test]
+        public void Effects_WhenSubscribedFromAnotherThreadDuringCompletion_CompletesImmediately()
+        {
+            using var store = new ObservableStore<int, int, int>(
+                update: static (_, _) => default,
+                initialState: 0
+            );
+            var effects = store.Effects;
+            Task<Result?>? lateSubscription = null;
+            var finishedDuringCompletion = false;
+            using var subscription = effects.Subscribe(
+                onNext: static _ => { },
+                onCompleted: _ =>
+                {
+                    lateSubscription = Task.Run(() =>
+                    {
+                        Result? completion = null;
+                        using var late = effects.Subscribe(
+                            onNext: static _ => { },
+                            onCompleted: result => completion = result
+                        );
+
+                        return completion;
+                    });
+                    finishedDuringCompletion = lateSubscription.Wait(TimeSpan.FromSeconds(5));
+                }
+            );
+
+            store.Dispose();
+
+            Assert.That(finishedDuringCompletion, Is.True);
+            Assert.That(lateSubscription!.GetAwaiter().GetResult(), Is.EqualTo(Result.Success));
+        }
+
+        [Test]
+        public void Dispose_WhenCalledFromInitialObserver_DiscardsQueuedDispatchAndCompletesState()
+        {
+            using var store = new ObservableStore<int, int>(
+                update: static (_, intent) => TransitionResult<int>.Commit(intent),
+                initialState: 0
+            );
+            var states = new List<int>();
+            var completions = new List<Result>();
+            using var subscription = store.State.Subscribe(
+                onNext: state =>
+                {
+                    states.Add(state);
+                    store.Dispatch(1);
+                    store.Dispose();
+                },
+                onCompleted: completions.Add
+            );
+
+            Assert.That(store.State.CurrentValue, Is.Zero);
+            Assert.That(states, Is.EqualTo(new[] { 0 }));
+            Assert.That(completions, Is.EqualTo(new[] { Result.Success }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
+        {
+            var completion = new UniTaskCompletionSource<Cmd<int, int>>();
+            var operation = Cmd.Async<int, int>((_, _) => completion.Task);
+            var failure = new InvalidOperationException("The pending command failed.");
+            using var store = new ObservableStore<int, int, int>(
+                update: (_, intent) => TransitionResult<int, int>.Commit(intent, then: operation),
+                initialState: 0
+            );
+            var notifications = new List<string>();
+            var reportedFailures = new List<Exception>();
+            using var effects = store.Effects.Subscribe(_ => { }, _ => notifications.Add("Effects completed"));
+
+            store.Dispatch(1);
+
+            UniTaskScheduler.UnobservedTaskException += reportedFailures.Add;
+
+            try
+            {
+                using var states = store.State.Subscribe(
+                    onNext: _ =>
+                    {
+                        completion.TrySetException(failure);
+                        notifications.Add("Initial callback finished");
+                    },
+                    onCompleted: _ => notifications.Add("State completed")
+                );
+            }
+            finally
+            {
+                UniTaskScheduler.UnobservedTaskException -= reportedFailures.Add;
+            }
+
+            Assert.That(reportedFailures, Is.EqualTo(new[] { failure }));
+            Assert.That(
+                notifications,
+                Is.EqualTo(new[] { "Initial callback finished", "State completed", "Effects completed" })
+            );
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+    }
+}
