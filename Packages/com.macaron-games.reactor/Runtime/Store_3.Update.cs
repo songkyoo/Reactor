@@ -8,9 +8,12 @@ namespace Macaron.Reactor
     {
         private readonly struct Update
         {
+            #region Fields
             private readonly int _tag;
             private readonly Delegate _fn;
+            #endregion
 
+            #region Constructors
             public Update(Func<TState, TIntent, TransitionResult<TState, TEffect>> fn)
             {
                 _tag = 1;
@@ -22,7 +25,9 @@ namespace Macaron.Reactor
                 _tag = 2;
                 _fn = fn;
             }
+            #endregion
 
+            #region Methods
             public TransitionResult<TState, TEffect> Invoke(TState state, TIntent intent, Action<TEffect> emitEffect)
             {
                 if (_tag is 1)
@@ -42,6 +47,7 @@ namespace Macaron.Reactor
                     throw new InvalidOperationException($"Cannot execute an update with tag {_tag}.");
                 }
             }
+            #endregion
         }
     }
 }
