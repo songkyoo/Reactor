@@ -84,6 +84,44 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenEffectHandlersChangeDuringNotification_AppliesChangesToNextEffect()
+        {
+            using var store = new Store<int, int, int>(
+                update: static (_, _, emitEffect) =>
+                {
+                    emitEffect(1);
+                    emitEffect(2);
+
+                    return default;
+                },
+                initialState: 0
+            );
+            var replacingHandlerEffects = new List<int>();
+            var removedHandlerEffects = new List<int>();
+            var addedHandlerEffects = new List<int>();
+
+            store.EffectEmitted += ReplaceSubscriptions;
+            store.EffectEmitted += removedHandlerEffects.Add;
+
+            store.Dispatch(0);
+
+            Assert.That(replacingHandlerEffects, Is.EqualTo(new[] { 1 }));
+            Assert.That(removedHandlerEffects, Is.EqualTo(new[] { 1 }));
+            Assert.That(addedHandlerEffects, Is.EqualTo(new[] { 2 }));
+
+            #region Local Functions
+            void ReplaceSubscriptions(int effect)
+            {
+                replacingHandlerEffects.Add(effect);
+
+                store.EffectEmitted -= ReplaceSubscriptions;
+                store.EffectEmitted -= removedHandlerEffects.Add;
+                store.EffectEmitted += addedHandlerEffects.Add;
+            }
+            #endregion
+        }
+
+        [Test]
         public void Dispatch_WhenUpdateReturnsDefault_KeepsStateWithoutCommitting()
         {
             const string initialState = "initial";

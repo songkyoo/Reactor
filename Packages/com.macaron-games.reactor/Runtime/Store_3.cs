@@ -237,16 +237,9 @@ namespace Macaron.Reactor
                             _pendingItems.Enqueue(nextCmd);
                         }
 
-                        if (EffectEmitted is { } effectEmitted)
+                        while (_pendingEffects.TryDequeue(out var effect))
                         {
-                            while (_pendingEffects.TryDequeue(out var effect))
-                            {
-                                effectEmitted(effect);
-                            }
-                        }
-                        else
-                        {
-                            _pendingEffects.Clear();
+                            EffectEmitted?.Invoke(effect);
                         }
                     }
                     else if (item.IsCmd)
