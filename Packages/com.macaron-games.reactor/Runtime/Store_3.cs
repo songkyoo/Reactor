@@ -130,9 +130,16 @@ namespace Macaron.Reactor
             _isDisposing = true;
             _pendingItems.Clear();
 
+            Exception? cancellationFailure = null;
+            Exception? disposalNotificationFailure = null;
+
             try
             {
                 _cancellationTokenSource.Cancel();
+            }
+            catch (Exception exception)
+            {
+                cancellationFailure = exception;
             }
             finally
             {
@@ -145,7 +152,28 @@ namespace Macaron.Reactor
 
                 Disposed = null;
 
-                disposed?.Invoke();
+                try
+                {
+                    disposed?.Invoke();
+                }
+                catch (Exception exception)
+                {
+                    disposalNotificationFailure = exception;
+                }
+            }
+
+            if (cancellationFailure is not null && disposalNotificationFailure is not null)
+            {
+                throw new AggregateException(
+                    "Store cancellation and disposal notification both failed.",
+                    cancellationFailure,
+                    disposalNotificationFailure
+                );
+            }
+
+            if ((cancellationFailure ?? disposalNotificationFailure) is { } failure)
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
             }
         }
         #endregion

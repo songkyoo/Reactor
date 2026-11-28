@@ -196,6 +196,56 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispose_WhenCancellationAndStreamCompletionFail_PreservesBothFailures()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var streamCompletionFailure = new InvalidOperationException("State subscription disposal failed.");
+            var operation = Cmd.Async<int>((_, token) =>
+            {
+                token.Register(() => throw cancellationFailure);
+
+                return completionSource.Task;
+            });
+            using var store = new ObservableStore<int, int, int>(
+                update: (_, _) => TransitionResult<int, int>.Then(operation),
+                initialState: 0
+            );
+            using var state = store
+                .State
+                .Do(onDispose: () => throw streamCompletionFailure)
+                .Subscribe(static _ => { });
+
+            store.Dispatch(1);
+
+            var previousExceptionHandler = ObservableSystem.GetUnhandledExceptionHandler();
+
+            ObservableSystem.RegisterUnhandledExceptionHandler(static exception => throw exception);
+
+            AggregateException? thrown;
+
+            try
+            {
+                thrown = Assert.Throws<AggregateException>(store.Dispose);
+            }
+            finally
+            {
+                ObservableSystem.RegisterUnhandledExceptionHandler(previousExceptionHandler);
+
+                completionSource.TrySetCanceled();
+            }
+
+            Assert.That(thrown!.InnerExceptions, Has.Count.EqualTo(2));
+            Assert.That(thrown.InnerExceptions[0], Is.TypeOf<AggregateException>());
+            Assert.That(thrown.InnerExceptions[1], Is.SameAs(streamCompletionFailure));
+
+            var cancellationFailures = (AggregateException)thrown.InnerExceptions[0];
+
+            Assert.That(cancellationFailures.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
         public void Dispose_ReleasesEffectSubscriberWhileEffectsIsStillReachable()
         {
             using var store = new ObservableStore<int, int, int>(
