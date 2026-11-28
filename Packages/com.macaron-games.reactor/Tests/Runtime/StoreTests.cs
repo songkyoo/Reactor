@@ -1,0 +1,784 @@
+// ReSharper disable AccessToDisposedClosure
+// ReSharper disable DisposeOnUsingVariable
+
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Cysharp.Threading.Tasks;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+using static Macaron.Reactor.TransitionResult<int, string>;
+
+namespace Macaron.Reactor.Tests
+{
+    public sealed class StoreTests
+    {
+        private static List<Exception> CaptureAsyncExceptions(Action action)
+        {
+            var reported = new List<Exception>();
+
+            UniTaskScheduler.UnobservedTaskException += reported.Add;
+
+            try
+            {
+                action();
+            }
+            finally
+            {
+                UniTaskScheduler.UnobservedTaskException -= reported.Add;
+            }
+
+            return reported;
+        }
+
+        [TestCase(false, TestName = "Dispatch_WithoutEmitEffectParameter_CommitsEachUpdateInOrder")]
+        [TestCase(true, TestName = "Dispatch_WithEmitEffectParameter_CommitsEachUpdateInOrder")]
+        public void Dispatch_WithoutFollowUp_CommitsEachUpdateInOrder(bool withEmitEffectParameter)
+        {
+            const int initialState = 3;
+            Func<int, int, TransitionResult<int, string>> update = static (state, intent) =>
+            {
+                return Commit(state * 10 + intent);
+            };
+            using var store = withEmitEffectParameter
+                ? new Store<int, int, string>((state, intent, _) => update(state, intent), initialState)
+                : new Store<int, int, string>(update, initialState);
+            var states = new List<int>();
+            var stateBeforeDispatch = store.CurrentState;
+
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(2);
+            store.Dispatch(5);
+
+            Assert.That(stateBeforeDispatch, Is.EqualTo(initialState));
+            Assert.That(store.CurrentState, Is.EqualTo(325));
+            Assert.That(states, Is.EqualTo(new[] { 32, 325 }));
+        }
+
+        [Test]
+        public void Dispatch_WhenUpdateEmitsAnEffect_PublishesItOncePerDispatch()
+        {
+            using var store = new Store<int, int, int>(
+                update: static (_, intent, emitEffect) =>
+                {
+                    emitEffect(intent);
+
+                    return TransitionResult<int, int>.Commit(intent);
+                },
+                initialState: 0
+            );
+            var effects = new List<int>();
+
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch(2);
+            store.Dispatch(3);
+
+            Assert.That(effects, Is.EqualTo(new[] { 2, 3 }));
+        }
+
+        [Test]
+        public void Dispatch_WhenUpdateReturnsDefault_KeepsStateWithoutCommitting()
+        {
+            const string initialState = "initial";
+            using var store = new Store<string, int, string>(
+                update: static (_, _) => default,
+                initialState: initialState
+            );
+            var states = new List<string>();
+
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(1);
+
+            Assert.That(store.CurrentState, Is.EqualTo(initialState));
+            Assert.That(states, Is.Empty);
+        }
+
+        [TestCase(0)]
+        [TestCase(7)]
+        public void Dispatch_WhenUpdateReturnsExplicitState_CommitsIt(int nextState)
+        {
+            using var store = new Store<int, int, string>(
+                update: static (_, intent, _) => Commit(intent),
+                initialState: 7
+            );
+            var states = new List<int>();
+
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(nextState);
+
+            Assert.That(store.CurrentState, Is.EqualTo(nextState));
+            Assert.That(states, Is.EqualTo(new[] { nextState }));
+        }
+
+        [Test]
+        public void Dispatch_WhenUpdateHasNoEmitEffectParameter_EmitsEffectFromFollowUpCommand()
+        {
+            var followUp = Cmd.Sync<int, string>(static (state, emitEffect) =>
+            {
+                emitEffect($"loaded {state}");
+
+                return Commit(state + 1);
+            });
+            using var store = new Store<int, string, string>(
+                update: (state, intent) => Commit(state + intent.Length, then: followUp),
+                initialState: 10
+            );
+            var effects = new List<string>();
+
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch("load");
+
+            Assert.That(store.CurrentState, Is.EqualTo(15));
+            Assert.That(effects, Is.EqualTo(new[] { "loaded 14" }));
+        }
+
+        [Test]
+        public void Dispatch_WithSyncFollowUp_CommitsBothStateChanges()
+        {
+            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state * 2));
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: followUp),
+                initialState: 3
+            );
+            var states = new List<int>();
+
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(2);
+
+            Assert.That(store.CurrentState, Is.EqualTo(10));
+            Assert.That(states, Is.EqualTo(new[] { 5, 10 }));
+        }
+
+        [TestCase(false, TestName = "Dispatch_WhenStateOnlyFollowUpReturnsDefault_SkipsFollowUpCommit")]
+        [TestCase(true, TestName = "Dispatch_WhenEffectfulFollowUpReturnsDefault_SkipsFollowUpCommit")]
+        public void Dispatch_WhenFollowUpReturnsDefault_SkipsFollowUpCommit(bool withEffectType)
+        {
+            var followUp = withEffectType
+                ? Cmd.Sync<int, string>(static (_, _) => default)
+                : Cmd.Sync<int>(static _ => default);
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: followUp),
+                initialState: 3
+            );
+            var states = new List<int>();
+
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(2);
+
+            Assert.That(store.CurrentState, Is.EqualTo(5));
+            Assert.That(states, Is.EqualTo(new[] { 5 }));
+        }
+
+        [Test]
+        public void Dispatch_WhenEffectfulFollowUpReturnsDefault_PublishesItsEffect()
+        {
+            var followUp = Cmd.Sync<int, string>(static (_, emitEffect) =>
+            {
+                emitEffect("follow-up");
+
+                return default;
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: followUp),
+                initialState: 3
+            );
+            var effects = new List<string>();
+
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch(2);
+
+            Assert.That(effects, Is.EqualTo(new[] { "follow-up" }));
+        }
+
+        [Test]
+        public void PendingOperation_WhenCompletingWithNone_DoesNotPublishAnotherNotification()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            using var store = new Store<int, int, string>(
+                update: (state, intent, emitEffect) =>
+                {
+                    emitEffect("updated");
+
+                    return Commit(state + intent, then: operation);
+                },
+                initialState: 3
+            );
+            var states = new List<int>();
+            var effects = new List<string>();
+
+            store.StateCommitted += states.Add;
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch(4);
+
+            var completed = completionSource.TrySetResult(Cmd<int, string>.None);
+
+            Assert.That(completed, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(7));
+            Assert.That(states, Is.EqualTo(new[] { 7 }));
+            Assert.That(effects, Is.EqualTo(new[] { "updated" }));
+        }
+
+        [Test]
+        public void Dispatch_WhenPendingOperationReturnsFollowUp_AppliesIt()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: operation),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+
+            var completed = completionSource.TrySetResult(followUp);
+
+            Assert.That(completed, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(11));
+        }
+
+        [Test]
+        public void PendingOperation_WhenFollowUpFails_ReportsOriginalExceptionAndDisposesStore()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var failure = new ApplicationException("Follow-up transition failed.");
+            var followUp = Cmd.Sync<int>(_ => throw failure);
+            using var store = new Store<int, int, string>(
+                update: (state, _) => Commit(state, then: operation),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+
+            var reported = CaptureAsyncExceptions(() => completionSource.TrySetResult(followUp));
+
+            Assert.That(reported, Is.EqualTo(new[] { failure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Dispatch_WhenAsyncOperationIsAlreadyFaulted_ThrowsWithoutScheduling(bool withEffectType)
+        {
+            var failure = new ApplicationException("Async operation failed.");
+            var operation = withEffectType
+                ? Cmd.Async<int, string>((_, _) => UniTask.FromException<Cmd<int, string>>(failure))
+                : Cmd.Async<int>((_, _) => UniTask.FromException<Cmd<int>>(failure));
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, _, _) => Commit(state, then: operation),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            var thrown = Assert.Throws<ApplicationException>(() => store.Dispatch(1));
+
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(scheduled, Is.Empty);
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Dispatch_WhenAsyncOperationIsAlreadyCanceled_CanDispatchAgain(bool withEffectType)
+        {
+            using var operationCancellation = new CancellationTokenSource();
+
+            operationCancellation.Cancel();
+
+            var cancellationToken = operationCancellation.Token;
+            var operation = withEffectType
+                ? Cmd.Async<int, string>((_, _) => UniTask.FromCanceled<Cmd<int, string>>(cancellationToken))
+                : Cmd.Async<int>((_, _) => UniTask.FromCanceled<Cmd<int>>(cancellationToken));
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => Commit(
+                    state + intent,
+                    then: intent == 1 ? operation : Cmd<int, string>.None
+                ),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+            store.Dispatch(2);
+
+            Assert.That(store.CurrentState, Is.EqualTo(3));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Dispatch_WhenAsyncOperationThrowsCancellationBeforeReturningTask_CanDispatchAgain(bool withEffectType)
+        {
+            var operation = withEffectType
+                ? Cmd.Async<int, string>(static (_, _) => throw new OperationCanceledException())
+                : Cmd.Async<int>(static (_, _) => throw new OperationCanceledException());
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => Commit(
+                    state + intent,
+                    then: intent == 1 ? operation : Cmd<int, string>.None
+                ),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+            store.Dispatch(2);
+
+            Assert.That(store.CurrentState, Is.EqualTo(3));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PendingOperation_WhenCanceled_CanDispatchAgain(bool withEffectType)
+        {
+            var stateOnlyCompletion = new UniTaskCompletionSource<Cmd<int>>();
+            var effectfulCompletion = new UniTaskCompletionSource<Cmd<int, string>>();
+            var operation = withEffectType
+                ? Cmd.Async<int, string>((_, _) => effectfulCompletion.Task)
+                : Cmd.Async<int>((_, _) => stateOnlyCompletion.Task);
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => Commit(
+                    state + intent,
+                    then: intent == 1 ? operation : Cmd<int, string>.None
+                ),
+                initialState: 0
+            );
+            using var operationCancellation = new CancellationTokenSource();
+
+            store.Dispatch(1);
+            operationCancellation.Cancel();
+
+            var canceled = withEffectType
+                ? effectfulCompletion.TrySetCanceled(operationCancellation.Token)
+                : stateOnlyCompletion.TrySetCanceled(operationCancellation.Token);
+
+            store.Dispatch(2);
+
+            Assert.That(canceled, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void Dispatch_WhenPendingOperationFaultsDuringNotification_StopsQueueAndDisposesStore()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var queuedCommandRan = false;
+            Cmd<int, string> queuedCommand = Cmd.Sync<int>(state =>
+            {
+                queuedCommandRan = true;
+
+                return TransitionResult<int>.Commit(state);
+            });
+            using var store = new Store<int, int, string>(
+                update: (_, intent, _) => intent == 1
+                    ? Commit(intent, then: operation)
+                    : Commit(intent, then: queuedCommand),
+                initialState: 0
+            );
+            var failure = new ApplicationException("Pending operation failed.");
+
+            store.Dispatch(1);
+
+            store.StateCommitted += _ => completionSource.TrySetException(failure);
+
+            CaptureAsyncExceptions(() => store.Dispatch(2));
+
+            Assert.That(queuedCommandRan, Is.False);
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+        }
+
+        [Test]
+        public void Dispatch_WhenTransitionAndCancellationCallbackFail_ThrowsTransitionException()
+        {
+            var transitionFailure = new InvalidOperationException("Transition failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            CancellationToken storeCancellation = default;
+            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return UniTask.FromResult(Cmd<int>.None);
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => intent == 1
+                    ? Commit(state, then: operation)
+                    : throw transitionFailure,
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            LogAssert.Expect(LogType.Exception, new Regex(@"Cancellation callback failed\."));
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+
+            Assert.That(thrown, Is.SameAs(transitionFailure));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+        }
+
+        [Test]
+        public void Dispatch_WithCleanupReporter_ReportsCleanupFailureAndThrowsTransitionException()
+        {
+            var transitionFailure = new InvalidOperationException("Transition failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var reportedFailures = new List<Exception>();
+            CancellationToken storeCancellation = default;
+            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return UniTask.FromResult(Cmd<int>.None);
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => intent == 1
+                    ? Commit(state, then: operation)
+                    : throw transitionFailure,
+                initialState: 0,
+                reportCleanupFailure: reportedFailures.Add
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+
+            Assert.That(thrown, Is.SameAs(transitionFailure));
+            Assert.That(reportedFailures, Has.Count.EqualTo(1));
+            Assert.That(reportedFailures[0], Is.TypeOf<AggregateException>());
+
+            var cleanupFailure = (AggregateException)reportedFailures[0];
+
+            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [Test]
+        public void Dispatch_WhenCleanupReporterThrows_AggregatesTransitionCleanupAndReporterExceptions()
+        {
+            var transitionFailure = new InvalidOperationException("Transition failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var reporterFailure = new ApplicationException("Cleanup failure reporter failed.");
+            Exception? reportedCleanup = null;
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return UniTask.FromResult(Cmd<int>.None);
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => intent == 1
+                    ? Commit(state, then: operation)
+                    : throw transitionFailure,
+                initialState: 0,
+                reportCleanupFailure: exception =>
+                {
+                    reportedCleanup = exception;
+
+                    throw reporterFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            var thrown = Assert.Throws<AggregateException>(() => store.Dispatch(2));
+
+            Assert.That(reportedCleanup, Is.TypeOf<AggregateException>());
+
+            var cleanupFailure = (AggregateException)reportedCleanup!;
+
+            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.That(thrown!.InnerExceptions, Is.EqualTo(new Exception[]
+            {
+                transitionFailure,
+                cleanupFailure,
+                reporterFailure,
+            }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+        }
+
+        [Test]
+        public void PendingOperation_WhenOperationAndCancellationCallbackFail_ReportsOperationException()
+        {
+            var operationFailure = new InvalidOperationException("Pending operation failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return completionSource.Task;
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, _, _) => Commit(state, then: operation),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            LogAssert.Expect(LogType.Exception, new Regex(@"Cancellation callback failed\."));
+
+            var reported = CaptureAsyncExceptions(() => completionSource.TrySetException(operationFailure));
+
+            Assert.That(reported, Is.EqualTo(new[] { operationFailure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void PendingOperation_WhenCleanupReporterThrows_ReportsOperationCleanupAndReporterExceptions()
+        {
+            var operationFailure = new InvalidOperationException("Pending operation failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var reporterFailure = new ApplicationException("Cleanup failure reporter failed.");
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            Exception? reportedCleanup = null;
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return completionSource.Task;
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, _) => Commit(state, then: operation),
+                initialState: 0,
+                reportCleanupFailure: exception =>
+                {
+                    reportedCleanup = exception;
+
+                    throw reporterFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            var reported = CaptureAsyncExceptions(() => completionSource.TrySetException(operationFailure));
+
+            Assert.That(reportedCleanup, Is.TypeOf<AggregateException>());
+
+            var cleanupFailure = (AggregateException)reportedCleanup!;
+
+            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<AggregateException>());
+
+            var combinedFailure = (AggregateException)reported[0];
+
+            Assert.That(combinedFailure.InnerExceptions, Is.EqualTo(new Exception[]
+            {
+                operationFailure,
+                cleanupFailure,
+                reporterFailure,
+            }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void Dispatch_WhenPendingOperationAndCleanupReporterFail_ReportsOperationAndCleanupSeparately()
+        {
+            var operationFailure = new InvalidOperationException("Pending operation failed.");
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var reporterFailure = new ApplicationException("Cleanup failure reporter failed.");
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            Exception? reportedCleanup = null;
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return completionSource.Task;
+            });
+            using var store = new Store<int, int, string>(
+                update: (_, intent) => Commit(
+                    intent,
+                    then: intent == 1 ? operation : Cmd<int, string>.None
+                ),
+                initialState: 0,
+                reportCleanupFailure: exception =>
+                {
+                    reportedCleanup = exception;
+
+                    throw reporterFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            store.StateCommitted += _ => completionSource.TrySetException(operationFailure);
+
+            var reported = CaptureAsyncExceptions(() => store.Dispatch(2));
+
+            Assert.That(reportedCleanup, Is.TypeOf<AggregateException>());
+
+            var cleanupFailure = (AggregateException)reportedCleanup!;
+
+            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.That(reported, Has.Count.EqualTo(2));
+            Assert.That(reported[0], Is.SameAs(operationFailure));
+            Assert.That(reported[1], Is.TypeOf<AggregateException>());
+
+            var combinedFailure = (AggregateException)reported[1];
+
+            Assert.That(combinedFailure.InnerExceptions, Is.EqualTo(new Exception[] { cleanupFailure, reporterFailure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+        }
+
+        [Test]
+        public void Dispatch_AfterDispose_ThrowsBeforeCallingUpdate()
+        {
+            var updateCalled = false;
+            using var store = new Store<int, int, string>(
+                update: (state, _, _) =>
+                {
+                    updateCalled = true;
+
+                    return Commit(state);
+                },
+                initialState: 0
+            );
+
+            store.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(1));
+            Assert.That(updateCalled, Is.False);
+        }
+
+        [Test]
+        public void Dispose_WhenCancellationCallbackFails_ThrowsAggregateException()
+        {
+            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
+            var reportedFailures = new List<Exception>();
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return UniTask.FromResult(Cmd<int>.None);
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, _, _) => Commit(state, then: operation),
+                initialState: 0,
+                reportCleanupFailure: reportedFailures.Add
+            );
+
+            store.Dispatch(1);
+
+            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+
+            var thrown = Assert.Throws<AggregateException>(store.Dispose);
+
+            Assert.That(thrown!.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.That(reportedFailures, Is.Empty);
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void Dispose_WhenPendingOperationLaterCompletes_IgnoresFollowUp()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: operation),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+            store.Dispose();
+
+            var completed = completionSource.TrySetResult(followUp);
+
+            Assert.That(completed, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [Test]
+        public void Dispose_WhenPendingOperationLaterFails_IgnoresFailure()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var failure = new ApplicationException("Operation failed after disposal.");
+            using var store = new Store<int, int, string>(
+                update: (state, _) => Commit(state, then: operation),
+                initialState: 0
+            );
+
+            store.Dispatch(1);
+            store.Dispose();
+
+            var completed = false;
+            var reported = CaptureAsyncExceptions(() => completed = completionSource.TrySetException(failure));
+
+            Assert.That(completed, Is.True);
+            Assert.That(reported, Is.Empty);
+        }
+
+        [Test]
+        public void Dispose_WhenPendingOperationCompletesInCancellationCallback_IgnoresFollowUp()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var storeCancellation = CancellationToken.None;
+            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            {
+                storeCancellation = cancellationToken;
+
+                return completionSource.Task;
+            });
+            var followUp = Cmd.Sync<int, string>(static (state, emitEffect) =>
+            {
+                emitEffect("late");
+
+                return Commit(state + 10);
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent, _) => Commit(state + intent, then: operation),
+                initialState: 0
+            );
+            var effects = new List<string>();
+
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch(1);
+
+            var completed = false;
+            using var registration = storeCancellation.Register(
+                () => completed = completionSource.TrySetResult(followUp)
+            );
+
+            store.Dispose();
+
+            Assert.That(completed, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+            Assert.That(effects, Is.Empty);
+            LogAssert.NoUnexpectedReceived();
+        }
+    }
+}
