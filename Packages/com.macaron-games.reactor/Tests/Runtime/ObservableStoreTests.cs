@@ -147,7 +147,7 @@ namespace Macaron.Reactor.Tests
                 update: static (_, intent, emitEffect) =>
                 {
                     emitEffect(intent);
-                    return default;
+                    return TransitionResult<int, int>.None;
                 },
                 initialState: 0
             );
@@ -249,7 +249,7 @@ namespace Macaron.Reactor.Tests
         public void Dispose_ReleasesEffectSubscriberWhileEffectsIsStillReachable()
         {
             using var store = new ObservableStore<int, int, int>(
-                update: static (_, _) => default,
+                update: static (_, _) => TransitionResult<int, int>.None,
                 initialState: 0
             );
             var effects = store.Effects;
@@ -283,7 +283,7 @@ namespace Macaron.Reactor.Tests
         public void Effects_WhenSubscribedFromAnotherThreadDuringCompletion_CompletesImmediately()
         {
             using var store = new ObservableStore<int, int, int>(
-                update: static (_, _) => default,
+                update: static (_, _) => TransitionResult<int, int>.None,
                 initialState: 0
             );
             var effects = store.Effects;

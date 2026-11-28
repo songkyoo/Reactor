@@ -9,6 +9,8 @@ namespace Macaron.Reactor
         where TEffect : notnull
     {
         #region Static
+        public static readonly TransitionResult<TState, TEffect> None = default;
+
         public static TransitionResult<TState, TEffect> Commit(TState nextState)
         {
             return new TransitionResult<TState, TEffect>(nextState);
@@ -75,8 +77,10 @@ namespace Macaron.Reactor
             _nextCommand = nextCommand;
         }
 
-        private TransitionResult(Cmd<TState, TEffect> nextCommand) : this()
+        private TransitionResult(Cmd<TState, TEffect> nextCommand)
         {
+            _hasNextState = false;
+            _nextState = default!;
             _nextCommand = nextCommand;
         }
         #endregion

@@ -15,11 +15,11 @@ namespace Macaron.Reactor.Tests
     public sealed class StoreWithoutEffectsTests
     {
         [Test]
-        public void Dispatch_WhenUpdateReturnsDefault_KeepsStateWithoutCommitting()
+        public void Dispatch_WhenUpdateReturnsNone_KeepsStateWithoutCommitting()
         {
             const int initialState = 7;
             using var store = new Store<int, string>(
-                update: static (_, _) => default,
+                update: static (_, _) => None,
                 initialState
             );
             IStore<int, string> view = store;

@@ -93,7 +93,7 @@ namespace Macaron.Reactor.Tests
                     emitEffect(1);
                     emitEffect(2);
 
-                    return default;
+                    return TransitionResult<int, int>.None;
                 },
                 initialState: 0
             );
@@ -123,11 +123,11 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenUpdateReturnsDefault_KeepsStateWithoutCommitting()
+        public void Dispatch_WhenUpdateReturnsNone_KeepsStateWithoutCommitting()
         {
             const string initialState = "initial";
             using var store = new Store<string, int, string>(
-                update: static (_, _) => default,
+                update: static (_, _) => TransitionResult<string, string>.None,
                 initialState: initialState
             );
             var states = new List<string>();
@@ -199,13 +199,13 @@ namespace Macaron.Reactor.Tests
             Assert.That(states, Is.EqualTo(new[] { 5, 10 }));
         }
 
-        [TestCase(false, TestName = "Dispatch_WhenStateOnlyFollowUpReturnsDefault_SkipsFollowUpCommit")]
-        [TestCase(true, TestName = "Dispatch_WhenEffectfulFollowUpReturnsDefault_SkipsFollowUpCommit")]
-        public void Dispatch_WhenFollowUpReturnsDefault_SkipsFollowUpCommit(bool withEffectType)
+        [TestCase(false, TestName = "Dispatch_WhenStateOnlyFollowUpReturnsNone_SkipsFollowUpCommit")]
+        [TestCase(true, TestName = "Dispatch_WhenEffectfulFollowUpReturnsNone_SkipsFollowUpCommit")]
+        public void Dispatch_WhenFollowUpReturnsNone_SkipsFollowUpCommit(bool withEffectType)
         {
             var followUp = withEffectType
-                ? Cmd.Sync<int, string>(static (_, _) => default)
-                : Cmd.Sync<int>(static _ => default);
+                ? Cmd.Sync<int, string>(static (_, _) => None)
+                : Cmd.Sync<int>(static _ => TransitionResult<int>.None);
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: followUp),
                 initialState: 3
@@ -221,13 +221,13 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenEffectfulFollowUpReturnsDefault_PublishesItsEffect()
+        public void Dispatch_WhenEffectfulFollowUpReturnsNone_PublishesItsEffect()
         {
             var followUp = Cmd.Sync<int, string>(static (_, emitEffect) =>
             {
                 emitEffect("follow-up");
 
-                return default;
+                return None;
             });
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: followUp),
@@ -762,7 +762,7 @@ namespace Macaron.Reactor.Tests
         public void Dispose_ReleasesEventSubscriberWhileStoreIsStillReachable()
         {
             using var store = new Store<int, int, int>(
-                update: static (_, _) => default,
+                update: static (_, _) => TransitionResult<int, int>.None,
                 initialState: 0
             );
             var subscriber = SubscribeWithList(store);
