@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Cysharp.Threading.Tasks;
@@ -755,6 +756,40 @@ namespace Macaron.Reactor.Tests
 
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(1));
             Assert.That(updateCalled, Is.False);
+        }
+
+        [Test]
+        public void Dispose_ReleasesEventSubscriberWhileStoreIsStillReachable()
+        {
+            using var store = new Store<int, int, int>(
+                update: static (_, _) => default,
+                initialState: 0
+            );
+            var subscriber = SubscribeWithList(store);
+
+            store.Dispose();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var isSubscriberAlive = subscriber.TryGetTarget(out _);
+
+            GC.KeepAlive(store);
+
+            Assert.That(isSubscriberAlive, Is.False);
+
+            #region Local Functions
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static WeakReference<List<int>> SubscribeWithList(Store<int, int, int> store)
+            {
+                var notifications = new List<int>();
+
+                store.StateCommitted += notifications.Add;
+                store.EffectEmitted += notifications.Add;
+
+                return new WeakReference<List<int>>(notifications);
+            }
+            #endregion
         }
 
         [Test]

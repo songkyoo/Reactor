@@ -148,6 +148,9 @@ namespace Macaron.Reactor
                 _isDisposing = false;
                 _isDisposed = true;
 
+                StateCommitted = null;
+                EffectEmitted = null;
+
                 var disposed = Disposed;
 
                 Disposed = null;
