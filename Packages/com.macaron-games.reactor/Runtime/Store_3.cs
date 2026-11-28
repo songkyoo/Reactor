@@ -226,10 +226,7 @@ namespace Macaron.Reactor
                         {
                             _state = nextState;
 
-                            if (StateCommitted is { } stateCommitted)
-                            {
-                                stateCommitted(_state);
-                            }
+                            StateCommitted?.Invoke(_state);
                         }
 
                         if (result.NextCommand is { IsNone: false } nextCmd)
