@@ -34,6 +34,7 @@ MonoBehaviour:
     m_Name: package.openupm.com
     m_Url: https://package.openupm.com
     m_Scopes:
+    - com.cysharp.r3
     - com.cysharp.unitask
     - com.github-glitchenzo.nugetforunity
     m_IsDefault: 0
