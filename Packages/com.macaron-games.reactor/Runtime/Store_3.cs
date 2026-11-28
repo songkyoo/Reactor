@@ -454,7 +454,20 @@ namespace Macaron.Reactor
 
             if (operationFailure is null)
             {
-                DispatchCore(nextCmd);
+                try
+                {
+                    DispatchCore(nextCmd);
+                }
+                catch (OperationCanceledException exception)
+                {
+                    // CompleteAsyncOperation은 비동기 작업의 종료 경로로 여전히 UniTask의 실행 컨텍스트이기 때문에
+                    // DispatchCore가 OperationCanceledException를 던지면 그냥 무시되어 버리기 때문에 예외의 종류를
+                    // 변경한다.
+                    throw new InvalidOperationException(
+                        "Dispatch failed with a cancellation exception while processing an asynchronous command result.",
+                        exception
+                    );
+                }
 
                 return;
             }

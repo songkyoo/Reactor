@@ -274,6 +274,55 @@ namespace Macaron.Reactor.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void PendingOperation_WhenFollowUpThrowsCancellation_ReportsDispatchFailureAndDisposesStore(
+            bool withScheduler
+        )
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var cancellation = new OperationCanceledException("Follow-up transition failed.");
+            var followUp = Cmd.Sync<int>(_ => throw cancellation);
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, _) => Commit(state, then: operation),
+                initialState: 0,
+                scheduleAsyncCompletion: withScheduler ? scheduled.Enqueue : null
+            );
+            var propagateCancellation = UniTaskScheduler.PropagateOperationCanceledException;
+
+            UniTaskScheduler.PropagateOperationCanceledException = false;
+
+            List<Exception> reported;
+
+            try
+            {
+                store.Dispatch(1);
+
+                reported = CaptureAsyncExceptions(() =>
+                {
+                    completionSource.TrySetResult(followUp);
+
+                    if (withScheduler)
+                    {
+                        var resume = scheduled.Dequeue();
+
+                        resume();
+                    }
+                });
+            }
+            finally
+            {
+                UniTaskScheduler.PropagateOperationCanceledException = propagateCancellation;
+            }
+
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
+            Assert.That(reported[0].InnerException, Is.SameAs(cancellation));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void Dispatch_WhenAsyncOperationIsAlreadyFaulted_ThrowsWithoutScheduling(bool withEffectType)
         {
             var failure = new ApplicationException("Async operation failed.");
