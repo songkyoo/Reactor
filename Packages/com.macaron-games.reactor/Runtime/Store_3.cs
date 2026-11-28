@@ -414,9 +414,38 @@ namespace Macaron.Reactor
             {
                 // 스케줄러가 있을 때만 콜백을 생성하도록 블록 안에서 완료 결과를 캡처한다.
                 var completion = (nextCmd, operationFailure);
+                var completionClaimed = 0;
 
-                schedule(() =>
+                try
                 {
+                    schedule(CompleteScheduledOperation);
+                }
+                catch (Exception schedulingFailure)
+                {
+                    // 스케줄러가 예외를 던져도 이미 등록한 콜백이 실행될 수 있다. 두 경로 중 하나만 작업 결과를 처리한다.
+                    var completionWasPending = Interlocked.Exchange(ref completionClaimed, 1) == 0;
+
+                    if (completionWasPending && operationFailure is not null)
+                    {
+                        throw new AggregateException(
+                            "The asynchronous command failed, and scheduling its completion also failed.",
+                            operationFailure,
+                            schedulingFailure
+                        );
+                    }
+
+                    throw;
+                }
+
+                #region Local Functions
+                void CompleteScheduledOperation()
+                {
+                    // ReSharper disable once AccessToModifiedClosure
+                    if (Interlocked.Exchange(ref completionClaimed, 1) != 0)
+                    {
+                        return;
+                    }
+
                     try
                     {
                         CompleteAsyncOperation(completion.nextCmd, completion.operationFailure);
@@ -425,7 +454,8 @@ namespace Macaron.Reactor
                     {
                         UniTask.FromException(exception).Forget();
                     }
-                });
+                }
+                #endregion
             }
             else
             {

@@ -199,5 +199,108 @@ namespace Macaron.Reactor.Tests
             Assert.That(reported, Is.EqualTo(new[] { failure }));
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
         }
+
+        [Test]
+        public void AsyncFailure_WhenSchedulerThrowsBeforeCallback_ReportsBothFailuresAndIgnoresLateCallback()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operationFailure = new ApplicationException("Operation failed.");
+            var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
+            var scheduled = new ConcurrentQueue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => intent == 1 ? Then(operation) : Commit(state + intent),
+                initialState: 0,
+                scheduleAsyncCompletion: callback =>
+                {
+                    scheduled.Enqueue(callback);
+
+                    throw schedulingFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            var reported = CaptureAsyncExceptions(() =>
+            {
+                Task.Run(() => completionSource.TrySetException(operationFailure)).GetAwaiter().GetResult();
+            });
+
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<AggregateException>());
+
+            var combinedFailure = (AggregateException)reported[0];
+
+            Assert.That(
+                combinedFailure.InnerExceptions,
+                Is.EqualTo(new Exception[] { operationFailure, schedulingFailure })
+            );
+
+            Assert.That(scheduled.TryDequeue(out var callback), Is.True);
+
+            var lateReports = CaptureAsyncExceptions(callback!);
+
+            store.Dispatch(2);
+
+            Assert.That(lateReports, Is.Empty);
+            Assert.That(store.CurrentState, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void AsyncFailure_WhenSchedulerThrowsAfterCallback_ReportsEachFailureOnce()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operationFailure = new ApplicationException("Operation failed.");
+            var schedulingFailure = new InvalidOperationException("Scheduler failed after invoking completion.");
+            using var store = new Store<int, int, string>(
+                update: (_, _) => Then(operation),
+                initialState: 0,
+                scheduleAsyncCompletion: callback =>
+                {
+                    callback();
+
+                    throw schedulingFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            var reported = CaptureAsyncExceptions(() => completionSource.TrySetException(operationFailure));
+
+            Assert.That(reported, Is.EqualTo(new Exception[] { operationFailure, schedulingFailure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void AsyncSuccess_WhenSchedulerThrows_ReportsSchedulingFailureAndIgnoresLateCallback()
+        {
+            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
+            var scheduled = new ConcurrentQueue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => Commit(state + intent, then: operation),
+                initialState: 0,
+                scheduleAsyncCompletion: callback =>
+                {
+                    scheduled.Enqueue(callback);
+
+                    throw schedulingFailure;
+                }
+            );
+
+            store.Dispatch(1);
+
+            var reported = CaptureAsyncExceptions(() => completionSource.TrySetResult(followUp));
+
+            Assert.That(scheduled.TryDequeue(out var callback), Is.True);
+
+            callback!();
+
+            Assert.That(reported, Is.EqualTo(new[] { schedulingFailure }));
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+        }
     }
 }
