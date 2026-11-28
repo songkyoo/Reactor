@@ -24,6 +24,8 @@ namespace Macaron.Reactor
         private readonly CancellationToken _cancellationToken;
 
         private bool _isDispatching;
+        private int _stateSubscriptionDepth;
+
         private bool _isFaulted;
         private bool _isDisposing;
         private bool _isDisposed;
@@ -32,6 +34,14 @@ namespace Macaron.Reactor
         private readonly Queue<DispatchItem> _pendingItems;
         private readonly Queue<TEffect> _pendingEffects;
         private readonly Action<TEffect> _emitEffect;
+        #endregion
+
+        #region Properties
+        private bool IsDispatchBlocked => _isDispatching || _stateSubscriptionDepth != 0;
+        #endregion
+
+        #region Events
+        internal event Action? Disposed;
         #endregion
 
         #region Constructors
@@ -118,6 +128,7 @@ namespace Macaron.Reactor
             }
 
             _isDisposing = true;
+            _pendingItems.Clear();
 
             try
             {
@@ -129,11 +140,34 @@ namespace Macaron.Reactor
 
                 _isDisposing = false;
                 _isDisposed = true;
+
+                var disposed = Disposed;
+
+                Disposed = null;
+
+                disposed?.Invoke();
             }
         }
         #endregion
 
         #region Methods
+        internal void BeginStateSubscription()
+        {
+            EnsureOwnerThread("State subscription");
+
+            _stateSubscriptionDepth++;
+        }
+
+        internal void EndStateSubscription()
+        {
+            _stateSubscriptionDepth--;
+
+            if (!IsDisposingOrDisposed() && (_pendingItems.Count != 0 || _isFaulted))
+            {
+                DrainDispatchQueue();
+            }
+        }
+
         private void DispatchCore(Cmd<TState, TEffect> cmd)
         {
             ThrowIfDisposed();
@@ -149,7 +183,7 @@ namespace Macaron.Reactor
 
         private void DrainDispatchQueue()
         {
-            if (_isDispatching)
+            if (IsDispatchBlocked)
             {
                 return;
             }
@@ -427,8 +461,8 @@ namespace Macaron.Reactor
 
             _isFaulted = true;
 
-            // 큐를 처리하는 도중에 실패하면 DrainDispatchQueue가 큐 처리를 마친 뒤 정리한다.
-            if (!_isDispatching && CleanUpFaultedStore(operationFailure) is { } combinedFailure)
+            // 디스패치나 첫 상태 전달 중에 실패하면 큐의 처리를 끝내는 쪽에서 Store를 정리한다.
+            if (!IsDispatchBlocked && CleanUpFaultedStore(operationFailure) is { } combinedFailure)
             {
                 throw combinedFailure;
             }
