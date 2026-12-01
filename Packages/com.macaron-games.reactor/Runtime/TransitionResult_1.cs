@@ -20,6 +20,16 @@ namespace Macaron.Reactor
             return new TransitionResult<TState>(nextState, then);
         }
 
+        public static TransitionResult<TState> Commit(TState nextState, Transition<TState> then)
+        {
+            return Commit(nextState, Cmd.Apply(then));
+        }
+
+        public static TransitionResult<TState> Commit(TState nextState, AsyncOperation<TState> then)
+        {
+            return Commit(nextState, Cmd.Defer(then));
+        }
+
         public static TransitionResult<TState> Then(Cmd<TState> command)
         {
             return new TransitionResult<TState>(command);
