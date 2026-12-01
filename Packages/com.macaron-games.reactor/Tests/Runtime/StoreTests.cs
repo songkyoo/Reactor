@@ -161,7 +161,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenUpdateHasNoEmitEffectParameter_EmitsEffectFromFollowUpCommand()
         {
-            var followUp = Cmd.Sync<int, string>(static (state, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (state, emitEffect) =>
             {
                 emitEffect($"loaded {state}");
 
@@ -184,7 +184,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WithSyncFollowUp_CommitsBothStateChanges()
         {
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state * 2));
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state * 2));
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: followUp),
                 initialState: 3
@@ -204,8 +204,8 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenFollowUpReturnsNone_SkipsFollowUpCommit(bool withEffectType)
         {
             var followUp = withEffectType
-                ? Cmd.Sync<int, string>(static (_, _) => None)
-                : Cmd.Sync<int>(static _ => TransitionResult<int>.None);
+                ? Cmd.Apply<int, string>(static (_, _) => None)
+                : Cmd.Apply<int>(static _ => TransitionResult<int>.None);
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: followUp),
                 initialState: 3
@@ -223,7 +223,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenEffectfulFollowUpReturnsNone_PublishesItsEffect()
         {
-            var followUp = Cmd.Sync<int, string>(static (_, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (_, emitEffect) =>
             {
                 emitEffect("follow-up");
 
@@ -246,7 +246,7 @@ namespace Macaron.Reactor.Tests
         public void PendingOperation_WhenCompletingWithNone_DoesNotPublishAnotherNotification()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
-            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             using var store = new Store<int, int, string>(
                 update: (state, intent, emitEffect) =>
                 {
@@ -276,8 +276,8 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenPendingOperationReturnsFollowUp_AppliesIt()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: operation),
                 initialState: 0
@@ -295,9 +295,9 @@ namespace Macaron.Reactor.Tests
         public void PendingOperation_WhenFollowUpFails_ReportsOriginalExceptionAndDisposesStore()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Follow-up transition failed.");
-            var followUp = Cmd.Sync<int>(_ => throw failure);
+            var followUp = Cmd.Apply<int>(_ => throw failure);
             using var store = new Store<int, int, string>(
                 update: (state, _) => Commit(state, then: operation),
                 initialState: 0
@@ -318,9 +318,9 @@ namespace Macaron.Reactor.Tests
         )
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var cancellation = new OperationCanceledException("Follow-up transition failed.");
-            var followUp = Cmd.Sync<int>(_ => throw cancellation);
+            var followUp = Cmd.Apply<int>(_ => throw cancellation);
             var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
                 update: (state, _) => Commit(state, then: operation),
@@ -366,8 +366,8 @@ namespace Macaron.Reactor.Tests
         {
             var failure = new ApplicationException("Async operation failed.");
             var operation = withEffectType
-                ? Cmd.Async<int, string>((_, _) => UniTask.FromException<Cmd<int, string>>(failure))
-                : Cmd.Async<int>((_, _) => UniTask.FromException<Cmd<int>>(failure));
+                ? Cmd.Defer<int, string>((_, _) => UniTask.FromException<Cmd<int, string>>(failure))
+                : Cmd.Defer<int>((_, _) => UniTask.FromException<Cmd<int>>(failure));
             var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
                 update: (state, _, _) => Commit(state, then: operation),
@@ -392,8 +392,8 @@ namespace Macaron.Reactor.Tests
 
             var cancellationToken = operationCancellation.Token;
             var operation = withEffectType
-                ? Cmd.Async<int, string>((_, _) => UniTask.FromCanceled<Cmd<int, string>>(cancellationToken))
-                : Cmd.Async<int>((_, _) => UniTask.FromCanceled<Cmd<int>>(cancellationToken));
+                ? Cmd.Defer<int, string>((_, _) => UniTask.FromCanceled<Cmd<int, string>>(cancellationToken))
+                : Cmd.Defer<int>((_, _) => UniTask.FromCanceled<Cmd<int>>(cancellationToken));
             using var store = new Store<int, int, string>(
                 update: (state, intent) => Commit(
                     state + intent,
@@ -413,8 +413,8 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenAsyncOperationThrowsCancellationBeforeReturningTask_CanDispatchAgain(bool withEffectType)
         {
             var operation = withEffectType
-                ? Cmd.Async<int, string>(static (_, _) => throw new OperationCanceledException())
-                : Cmd.Async<int>(static (_, _) => throw new OperationCanceledException());
+                ? Cmd.Defer<int, string>(static (_, _) => throw new OperationCanceledException())
+                : Cmd.Defer<int>(static (_, _) => throw new OperationCanceledException());
             using var store = new Store<int, int, string>(
                 update: (state, intent) => Commit(
                     state + intent,
@@ -436,8 +436,8 @@ namespace Macaron.Reactor.Tests
             var stateOnlyCompletion = new UniTaskCompletionSource<Cmd<int>>();
             var effectfulCompletion = new UniTaskCompletionSource<Cmd<int, string>>();
             var operation = withEffectType
-                ? Cmd.Async<int, string>((_, _) => effectfulCompletion.Task)
-                : Cmd.Async<int>((_, _) => stateOnlyCompletion.Task);
+                ? Cmd.Defer<int, string>((_, _) => effectfulCompletion.Task)
+                : Cmd.Defer<int>((_, _) => stateOnlyCompletion.Task);
             using var store = new Store<int, int, string>(
                 update: (state, intent) => Commit(
                     state + intent,
@@ -464,9 +464,9 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenPendingOperationFaultsDuringNotification_StopsQueueAndDisposesStore()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
-            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var queuedCommandRan = false;
-            Cmd<int, string> queuedCommand = Cmd.Sync<int>(state =>
+            Cmd<int, string> queuedCommand = Cmd.Apply<int>(state =>
             {
                 queuedCommandRan = true;
 
@@ -496,7 +496,7 @@ namespace Macaron.Reactor.Tests
             var transitionFailure = new InvalidOperationException("Transition failed.");
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             CancellationToken storeCancellation = default;
-            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -528,7 +528,7 @@ namespace Macaron.Reactor.Tests
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var reportedFailures = new List<Exception>();
             CancellationToken storeCancellation = default;
-            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -566,7 +566,7 @@ namespace Macaron.Reactor.Tests
             var reporterFailure = new ApplicationException("Cleanup failure reporter failed.");
             Exception? reportedCleanup = null;
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -612,7 +612,7 @@ namespace Macaron.Reactor.Tests
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -644,7 +644,7 @@ namespace Macaron.Reactor.Tests
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             Exception? reportedCleanup = null;
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -695,7 +695,7 @@ namespace Macaron.Reactor.Tests
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             Exception? reportedCleanup = null;
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -798,7 +798,7 @@ namespace Macaron.Reactor.Tests
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var reportedFailures = new List<Exception>();
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
@@ -825,8 +825,8 @@ namespace Macaron.Reactor.Tests
         public void Dispose_WhenPendingOperationLaterCompletes_IgnoresFollowUp()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: operation),
                 initialState: 0
@@ -846,7 +846,7 @@ namespace Macaron.Reactor.Tests
         public void Dispose_WhenPendingOperationLaterFails_IgnoresFailure()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
-            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Operation failed after disposal.");
             using var store = new Store<int, int, string>(
                 update: (state, _) => Commit(state, then: operation),
@@ -868,13 +868,13 @@ namespace Macaron.Reactor.Tests
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Async<int, string>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {
                 storeCancellation = cancellationToken;
 
                 return completionSource.Task;
             });
-            var followUp = Cmd.Sync<int, string>(static (state, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (state, emitEffect) =>
             {
                 emitEffect("late");
 

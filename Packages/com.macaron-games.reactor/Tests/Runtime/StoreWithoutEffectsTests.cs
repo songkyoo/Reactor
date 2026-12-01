@@ -37,8 +37,8 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenAsyncCommandCompletes_AppliesFollowUpAfterScheduledCallback()
         {
             var completion = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completion.Task);
-            var followUp = Cmd.Sync<int>(static state => Commit(state * 10));
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var followUp = Cmd.Apply<int>(static state => Commit(state * 10));
             var callbacks = new Queue<Action>();
             using var store = new Store<int, int>(
                 update: (state, intent) => Commit(
@@ -76,7 +76,7 @@ namespace Macaron.Reactor.Tests
         {
             var completion = new UniTaskCompletionSource<Cmd<int>>();
             var operationToken = CancellationToken.None;
-            var operation = Cmd.Async<int>((_, cancellationToken) =>
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {
                 operationToken = cancellationToken;
 

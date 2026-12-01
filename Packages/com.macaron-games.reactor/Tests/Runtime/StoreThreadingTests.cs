@@ -91,8 +91,8 @@ namespace Macaron.Reactor.Tests
         public void AsyncCompletion_FromAnotherThread_ReportsViolationBeforeApplyingFollowUp(bool withScheduler)
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             Action<Action>? scheduler = withScheduler ? static callback => callback() : null;
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: operation),
@@ -120,7 +120,7 @@ namespace Macaron.Reactor.Tests
         public void AsyncFailure_FromAnotherThread_ReportsViolationAndLeavesStoreUsable()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
-            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Operation failed on a worker thread.");
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) =>
@@ -152,8 +152,8 @@ namespace Macaron.Reactor.Tests
         public void AsyncCompletion_WithScheduler_AppliesFollowUpWhenOwnerRunsCallback()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
-            var operation = Cmd.Async<int, string>((_, _) => completionSource.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var scheduled = new ConcurrentQueue<Action>();
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: operation),
@@ -179,7 +179,7 @@ namespace Macaron.Reactor.Tests
         public void AsyncFailure_WithScheduler_ReportsOriginalFailureWhenOwnerRunsCallback()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Scheduled operation failed.");
             var scheduled = new ConcurrentQueue<Action>();
             using var store = new Store<int, int, string>(
@@ -204,7 +204,7 @@ namespace Macaron.Reactor.Tests
         public void AsyncFailure_WhenSchedulerThrowsBeforeCallback_ReportsBothFailuresAndIgnoresLateCallback()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
             var scheduled = new ConcurrentQueue<Action>();
@@ -250,7 +250,7 @@ namespace Macaron.Reactor.Tests
         public void AsyncFailure_WhenSchedulerThrowsAfterCallback_ReportsEachFailureOnce()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Scheduler failed after invoking completion.");
             using var store = new Store<int, int, string>(
@@ -276,8 +276,8 @@ namespace Macaron.Reactor.Tests
         public void AsyncSuccess_WhenSchedulerThrows_ReportsSchedulingFailureAndIgnoresLateCallback()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completionSource.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
             var scheduled = new ConcurrentQueue<Action>();
             using var store = new Store<int, int, string>(

@@ -27,12 +27,12 @@ namespace Macaron.Reactor
 
         public static TransitionResult<TState> Then(Transition<TState> transition)
         {
-            return Then(Cmd.Sync(transition));
+            return Then(Cmd.Apply(transition));
         }
 
         public static TransitionResult<TState> ThenAsync(AsyncOperation<TState> operation)
         {
-            return Then(Cmd.Async(operation));
+            return Then(Cmd.Defer(operation));
         }
         #endregion
 

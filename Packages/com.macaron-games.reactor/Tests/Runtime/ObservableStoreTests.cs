@@ -116,8 +116,8 @@ namespace Macaron.Reactor.Tests
         public void State_WhenInitialObserverCompletesPendingCommand_RegistersBeforePublishingFollowUp()
         {
             var completion = new UniTaskCompletionSource<Cmd<int>>();
-            var operation = Cmd.Async<int>((_, _) => completion.Task);
-            var followUp = Cmd.Sync<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new ObservableStore<int, int>(
                 update: (_, intent) => TransitionResult<int>.Commit(intent, then: operation),
                 initialState: 0
@@ -201,7 +201,7 @@ namespace Macaron.Reactor.Tests
             var completionSource = new UniTaskCompletionSource<Cmd<int>>();
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var streamCompletionFailure = new InvalidOperationException("State subscription disposal failed.");
-            var operation = Cmd.Async<int>((_, token) =>
+            var operation = Cmd.Defer<int>((_, token) =>
             {
                 token.Register(() => throw cancellationFailure);
 
@@ -342,7 +342,7 @@ namespace Macaron.Reactor.Tests
         public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
         {
             var completion = new UniTaskCompletionSource<Cmd<int, int>>();
-            var operation = Cmd.Async<int, int>((_, _) => completion.Task);
+            var operation = Cmd.Defer<int, int>((_, _) => completion.Task);
             var failure = new InvalidOperationException("The pending command failed.");
             using var store = new ObservableStore<int, int, int>(
                 update: (_, intent) => TransitionResult<int, int>.Commit(intent, then: operation),
