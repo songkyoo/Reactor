@@ -26,7 +26,7 @@ namespace Macaron.Reactor
 
             protected override IDisposable SubscribeCore(Observer<TState> observer)
             {
-                // 현재값을 받은 콜백에서 요청한 작업은 구독자 등록을 마친 뒤 처리한다.
+                // 현재 값을 받은 콜백에서 요청한 작업은 구독자 등록을 마친 뒤 처리한다.
                 _store.BeginStateSubscription();
 
                 IDisposable? subscription = null;
@@ -37,7 +37,7 @@ namespace Macaron.Reactor
                     {
                         observer.OnNext(CurrentValue);
 
-                        // 현재값을 전달하는 동안 콜백이 Store를 폐기할 수 있다.
+                        // 현재 값을 전달하는 동안 콜백이 Store를 폐기할 수 있다.
                         if (_commits is { } commits)
                         {
                             subscription = commits.Subscribe(observer.Wrap());

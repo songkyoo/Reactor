@@ -14,24 +14,34 @@ namespace Macaron.Reactor
         #endregion
 
         #region Conversion Operators
-        public static implicit operator Cmd<TState, TEffect>(Transition<TState> transition)
+        public static implicit operator Cmd<TState, TEffect>(Action<TState> action)
         {
-            return new Cmd<TState, TEffect>(tag: 1, transition);
+            return new Cmd<TState, TEffect>(Cmd.StateActionTag, action);
         }
 
-        public static implicit operator Cmd<TState, TEffect>(AsyncOperation<TState> asyncOperation)
+        public static implicit operator Cmd<TState, TEffect>(Action<TState, Action<TEffect>> action)
         {
-            return new Cmd<TState, TEffect>(tag: 2, asyncOperation);
+            return new Cmd<TState, TEffect>(Cmd.EffectActionTag, action);
+        }
+
+        public static implicit operator Cmd<TState, TEffect>(Transition<TState> transition)
+        {
+            return new Cmd<TState, TEffect>(Cmd.StateTransitionTag, transition);
         }
 
         public static implicit operator Cmd<TState, TEffect>(Transition<TState, TEffect> transition)
         {
-            return new Cmd<TState, TEffect>(tag: 3, transition);
+            return new Cmd<TState, TEffect>(Cmd.EffectTransitionTag, transition);
+        }
+
+        public static implicit operator Cmd<TState, TEffect>(AsyncOperation<TState> asyncOperation)
+        {
+            return new Cmd<TState, TEffect>(Cmd.StateAsyncOperationTag, asyncOperation);
         }
 
         public static implicit operator Cmd<TState, TEffect>(AsyncOperation<TState, TEffect> asyncOperation)
         {
-            return new Cmd<TState, TEffect>(tag: 4, asyncOperation);
+            return new Cmd<TState, TEffect>(Cmd.EffectAsyncOperationTag, asyncOperation);
         }
 
         public static implicit operator Cmd<TState, TEffect>(Cmd<TState> cmd)
@@ -40,7 +50,7 @@ namespace Macaron.Reactor
         }
         #endregion
 
-        #region Operator Overloadings
+        #region Operator Overloading
         public static bool operator ==(Cmd<TState, TEffect> left, Cmd<TState, TEffect> right)
         {
             return left.Equals(right);
@@ -62,9 +72,12 @@ namespace Macaron.Reactor
 
         public bool IsNone => _fn is null;
 
-        public bool IsSync => _tag is 1 or 3;
+        public bool IsSync => _tag
+            is Cmd.StateActionTag or Cmd.EffectActionTag
+            or Cmd.StateTransitionTag or Cmd.EffectTransitionTag;
 
-        public bool IsAsync => _tag is 2 or 4;
+        public bool IsAsync => _tag
+            is Cmd.StateAsyncOperationTag or Cmd.EffectAsyncOperationTag;
         #endregion
 
         #region Constructors
@@ -101,7 +114,7 @@ namespace Macaron.Reactor
         internal TDelegate Get<TDelegate>()
             where TDelegate : Delegate
         {
-            // Store에서 명령의 태그를 확인한 뒤 그 태그에 맞는 델리게이트 타입으로 호출한다.
+            // Store는 명령의 태그를 읽고 그에 맞는 타입의 델리게이트를 호출한다.
             return (TDelegate)_fn!;
         }
         #endregion

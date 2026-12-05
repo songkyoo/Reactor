@@ -245,8 +245,10 @@ namespace Macaron.Reactor
 
                             result = cmd.Tag switch
                             {
-                                1 => Invoke_1(cmd, currentState),
-                                3 => Invoke_3(cmd, currentState, _emitEffect),
+                                Cmd.StateActionTag => InvokeStateAction(cmd, currentState),
+                                Cmd.EffectActionTag => InvokeEffectAction(cmd, currentState, _emitEffect),
+                                Cmd.StateTransitionTag => InvokeStateTransition(cmd, currentState),
+                                Cmd.EffectTransitionTag => InvokeEffectTransition(cmd, currentState, _emitEffect),
                                 _ => throw new InvalidOperationException(
                                     $"Cannot execute a synchronous command with tag {cmd.Tag}."
                                 ),
@@ -275,8 +277,16 @@ namespace Macaron.Reactor
                         var cmd = (Cmd<TState, TEffect>)item;
                         var asyncTransition = cmd.Tag switch
                         {
-                            2 => Invoke_2(cmd, currentState, _cancellationToken),
-                            4 => Invoke_4(cmd, currentState, _cancellationToken),
+                            Cmd.StateAsyncOperationTag => InvokeStateAsyncOperation(
+                                cmd,
+                                currentState,
+                                _cancellationToken
+                            ),
+                            Cmd.EffectAsyncOperationTag => InvokeEffectAsyncOperation(
+                                cmd,
+                                currentState,
+                                _cancellationToken
+                            ),
                             _ => throw new InvalidOperationException(
                                 $"Cannot execute an asynchronous command with tag {cmd.Tag}."
                             ),
@@ -328,40 +338,36 @@ namespace Macaron.Reactor
             ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
-        private TransitionResult<TState, TEffect> Invoke_1(Cmd<TState, TEffect> cmd, TState state)
+        private static TransitionResult<TState, TEffect> InvokeStateAction(Cmd<TState, TEffect> cmd, TState state)
+        {
+            var action = cmd.Get<Action<TState>>();
+
+            action(state);
+
+            return TransitionResult<TState, TEffect>.None;
+        }
+
+        private static TransitionResult<TState, TEffect> InvokeEffectAction(
+            Cmd<TState, TEffect> cmd,
+            TState state,
+            Action<TEffect> emitEffect
+        )
+        {
+            var action = cmd.Get<Action<TState, Action<TEffect>>>();
+
+            action(state, emitEffect);
+
+            return TransitionResult<TState, TEffect>.None;
+        }
+
+        private TransitionResult<TState, TEffect> InvokeStateTransition(Cmd<TState, TEffect> cmd, TState state)
         {
             var transition = cmd.Get<Transition<TState>>();
 
             return transition(state);
         }
 
-        private UniTask Invoke_2(Cmd<TState, TEffect> cmd, TState state, CancellationToken cancellationToken)
-        {
-            var operation = cmd.Get<AsyncOperation<TState>>();
-            Cmd<TState> nextCmd;
-
-            try
-            {
-                var task = operation(state, cancellationToken);
-
-                if (!task.Status.IsCompleted())
-                {
-                    return RunAsyncTransition_2(task);
-                }
-
-                nextCmd = task.GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-                return UniTask.CompletedTask;
-            }
-
-            DispatchCore(nextCmd);
-
-            return UniTask.CompletedTask;
-        }
-
-        private TransitionResult<TState, TEffect> Invoke_3(
+        private TransitionResult<TState, TEffect> InvokeEffectTransition(
             Cmd<TState, TEffect> cmd,
             TState state,
             Action<TEffect> emitEffect
@@ -372,17 +378,23 @@ namespace Macaron.Reactor
             return transition(state, emitEffect);
         }
 
-        private UniTask Invoke_4(Cmd<TState, TEffect> cmd, TState state, CancellationToken cancellationToken)
+        private UniTask InvokeStateAsyncOperation(
+            Cmd<TState, TEffect> cmd,
+            TState state,
+            CancellationToken cancellationToken
+        )
         {
-            var operation = cmd.Get<AsyncOperation<TState, TEffect>>();
-            Cmd<TState, TEffect> nextCmd;
+            var operation = cmd.Get<AsyncOperation<TState>>();
+
+            Cmd<TState> nextCmd;
 
             try
             {
                 var task = operation(state, cancellationToken);
+
                 if (!task.Status.IsCompleted())
                 {
-                    return RunAsyncTransition_4(task);
+                    return AwaitStateAsyncOperation(task);
                 }
 
                 nextCmd = task.GetAwaiter().GetResult();
@@ -397,7 +409,38 @@ namespace Macaron.Reactor
             return UniTask.CompletedTask;
         }
 
-        private async UniTask RunAsyncTransition_2(UniTask<Cmd<TState>> task)
+        private UniTask InvokeEffectAsyncOperation(
+            Cmd<TState, TEffect> cmd,
+            TState state,
+            CancellationToken cancellationToken
+        )
+        {
+            var operation = cmd.Get<AsyncOperation<TState, TEffect>>();
+
+            Cmd<TState, TEffect> nextCmd;
+
+            try
+            {
+                var task = operation(state, cancellationToken);
+
+                if (!task.Status.IsCompleted())
+                {
+                    return AwaitEffectAsyncOperation(task);
+                }
+
+                nextCmd = task.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                return UniTask.CompletedTask;
+            }
+
+            DispatchCore(nextCmd);
+
+            return UniTask.CompletedTask;
+        }
+
+        private async UniTask AwaitStateAsyncOperation(UniTask<Cmd<TState>> task)
         {
             Cmd<TState, TEffect> nextCmd = default;
             Exception? operationFailure = null;
@@ -418,7 +461,7 @@ namespace Macaron.Reactor
             ResumeAsyncOperation(nextCmd, operationFailure);
         }
 
-        private async UniTask RunAsyncTransition_4(UniTask<Cmd<TState, TEffect>> task)
+        private async UniTask AwaitEffectAsyncOperation(UniTask<Cmd<TState, TEffect>> task)
         {
             Cmd<TState, TEffect> nextCmd = default;
             Exception? operationFailure = null;
@@ -453,7 +496,8 @@ namespace Macaron.Reactor
                 }
                 catch (Exception schedulingFailure)
                 {
-                    // 스케줄러가 예외를 던져도 이미 등록한 콜백이 실행될 수 있다. 두 경로 중 하나만 작업 결과를 처리한다.
+                    // 스케줄러가 예외를 던진 뒤에도 등록된 콜백이 실행될 수 있다.
+                    // 완료 콜백과 스케줄링 예외 처리 중 먼저 완료를 맡은 쪽만 작업 결과를 처리한다.
                     var completionWasPending = Interlocked.Exchange(ref completionClaimed, 1) == 0;
 
                     if (completionWasPending && operationFailure is not null)
@@ -511,9 +555,8 @@ namespace Macaron.Reactor
                 }
                 catch (OperationCanceledException exception)
                 {
-                    // CompleteAsyncOperation은 비동기 작업의 종료 경로로 여전히 UniTask의 실행 컨텍스트이기 때문에
-                    // DispatchCore가 OperationCanceledException를 던지면 그냥 무시되어 버리기 때문에 예외의 종류를
-                    // 변경한다.
+                    // UniTask는 기본 설정에서 OperationCanceledException을 미처리 예외로 보고하지 않는다.
+                    // 후속 명령을 디스패치하다 발생한 예외를 보고할 수 있도록 InvalidOperationException으로 감싼다.
                     throw new InvalidOperationException(
                         "Dispatch failed with a cancellation exception while processing an asynchronous command result.",
                         exception
@@ -525,7 +568,8 @@ namespace Macaron.Reactor
 
             _isFaulted = true;
 
-            // 디스패치나 첫 상태 전달 중에 실패하면 큐의 처리를 끝내는 쪽에서 Store를 정리한다.
+            // 디스패치 중이나 상태 구독을 등록하는 중에 비동기 작업이 실패하면
+            // 디스패치 큐를 처리하는 경로에서 Store를 정리한다.
             if (!IsDispatchBlocked && CleanUpFaultedStore(operationFailure) is { } combinedFailure)
             {
                 throw combinedFailure;

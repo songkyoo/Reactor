@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Macaron.Reactor
@@ -18,6 +19,11 @@ namespace Macaron.Reactor
         public static TransitionResult<TState> Commit(TState nextState, Cmd<TState> then)
         {
             return new TransitionResult<TState>(nextState, then);
+        }
+
+        public static TransitionResult<TState> Commit(TState nextState, Action<TState> then)
+        {
+            return Commit(nextState, Cmd.Run(then));
         }
 
         public static TransitionResult<TState> Commit(TState nextState, Transition<TState> then)

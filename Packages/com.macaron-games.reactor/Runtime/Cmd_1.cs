@@ -13,18 +13,23 @@ namespace Macaron.Reactor
         #endregion
 
         #region Conversion Operators
+        public static implicit operator Cmd<TState>(Action<TState> action)
+        {
+            return new Cmd<TState>(Cmd.StateActionTag, action);
+        }
+
         public static implicit operator Cmd<TState>(Transition<TState> transition)
         {
-            return new Cmd<TState>(tag: 1, transition);
+            return new Cmd<TState>(Cmd.StateTransitionTag, transition);
         }
 
         public static implicit operator Cmd<TState>(AsyncOperation<TState> asyncOperation)
         {
-            return new Cmd<TState>(tag: 2, asyncOperation);
+            return new Cmd<TState>(Cmd.StateAsyncOperationTag, asyncOperation);
         }
         #endregion
 
-        #region Operator Overloadings
+        #region Operator Overloading
         public static bool operator ==(Cmd<TState> left, Cmd<TState> right)
         {
             return left.Equals(right);
@@ -39,16 +44,6 @@ namespace Macaron.Reactor
         #region Fields
         private readonly int _tag;
         private readonly Delegate? _fn;
-        #endregion
-
-        #region Properties
-        internal int Tag => _tag;
-
-        public bool IsNone => _fn is null;
-
-        public bool IsSync => _tag == 1;
-
-        public bool IsAsync => _tag == 2;
         #endregion
 
         #region Constructors
@@ -85,7 +80,7 @@ namespace Macaron.Reactor
         internal Cmd<TState, TEffect> To<TEffect>()
             where TEffect : notnull
         {
-            return new Cmd<TState, TEffect>(Tag, _fn);
+            return new Cmd<TState, TEffect>(_tag, _fn);
         }
         #endregion
     }

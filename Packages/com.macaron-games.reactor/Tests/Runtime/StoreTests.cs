@@ -243,6 +243,43 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenCommitHasEffectOnlyFollowUp_PublishesEffectWithStateAtExecution()
+        {
+            const int intentWithFollowUp = 2;
+            using var store = new Store<int, int, string>(
+                update: static (state, intent) =>
+                {
+                    var nextState = state + intent;
+                    if (intent == intentWithFollowUp)
+                    {
+                        return Commit(
+                            nextState,
+                            then: static (current, emitEffect) => emitEffect($"effect {current}")
+                        );
+                    }
+
+                    return Commit(nextState);
+                },
+                initialState: 3
+            );
+            var notifications = new List<string>();
+
+            store.StateCommitted += state =>
+            {
+                notifications.Add($"state {state}");
+                if (state == 5)
+                {
+                    store.Dispatch(3);
+                }
+            };
+            store.EffectEmitted += notifications.Add;
+
+            store.Dispatch(intentWithFollowUp);
+
+            Assert.That(notifications, Is.EqualTo(new[] { "state 5", "state 8", "effect 8" }));
+        }
+
+        [Test]
         public void PendingOperation_WhenCompletingWithNone_DoesNotPublishAnotherNotification()
         {
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
@@ -289,6 +326,38 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(completed, Is.True);
             Assert.That(store.CurrentState, Is.EqualTo(11));
+        }
+
+        [Test]
+        public void PendingOperation_WhenCompletingWithEffectAction_EmitsEffectWithStateAtExecution()
+        {
+            const int intentWithOperation = 1;
+            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
+            var followUp = Cmd.Run<int, string>(static (state, emitEffect) => emitEffect($"saved {state}"));
+            using var store = new Store<int, int, string>(
+                update: (state, intent) =>
+                {
+                    var nextState = state + intent;
+                    return intent == intentWithOperation
+                        ? Commit(nextState, then: operation)
+                        : Commit(nextState);
+                },
+                initialState: 0
+            );
+            var states = new List<int>();
+            var effects = new List<string>();
+
+            store.StateCommitted += states.Add;
+            store.EffectEmitted += effects.Add;
+
+            store.Dispatch(intentWithOperation);
+            store.Dispatch(2);
+            var completed = completionSource.TrySetResult(followUp);
+
+            Assert.That(completed, Is.True);
+            Assert.That(states, Is.EqualTo(new[] { 1, 3 }));
+            Assert.That(effects, Is.EqualTo(new[] { "saved 3" }));
         }
 
         [Test]

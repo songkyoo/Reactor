@@ -34,6 +34,39 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenCommitHasVoidFollowUp_RunsItWithStateAtExecution()
+        {
+            const int intentWithFollowUp = 2;
+            var notifications = new List<(string Kind, int State)>();
+            using var store = new Store<int, int>(
+                update: (state, intent) =>
+                {
+                    var nextState = state + intent;
+                    if (intent == intentWithFollowUp)
+                    {
+                        return Commit(nextState, then: current => notifications.Add(("follow-up", current)));
+                    }
+
+                    return Commit(nextState);
+                },
+                initialState: 3
+            );
+
+            store.StateCommitted += state =>
+            {
+                notifications.Add(("commit", state));
+                if (state == 5)
+                {
+                    store.Dispatch(3);
+                }
+            };
+
+            store.Dispatch(intentWithFollowUp);
+
+            Assert.That(notifications, Is.EqualTo(new[] { ("commit", 5), ("commit", 8), ("follow-up", 8) }));
+        }
+
+        [Test]
         public void Dispatch_WhenAsyncCommandCompletes_AppliesFollowUpAfterScheduledCallback()
         {
             var completion = new UniTaskCompletionSource<Cmd<int>>();
