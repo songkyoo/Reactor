@@ -29,6 +29,14 @@
       "source": "embedded",
       "dependencies": {}
     },
+    "com.macaron-games.reactor.r3": {
+      "version": "file:com.macaron-games.reactor.r3",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.macaron-games.reactor": "1.1.0"
+      }
+    },
     "com.unity.ai.navigation": {
       "version": "2.0.14",
       "depth": 0,

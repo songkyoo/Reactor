@@ -38,36 +38,6 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void PendingOperations_WithoutLocalHandlers_UseCurrentGlobalHandlerAcrossStoreTypes()
-        {
-            var stateCompletion = new OperationCompletionSource<Cmd<int>>();
-            var effectCompletion = new OperationCompletionSource<Cmd<int, string>>();
-            var stateFailure = new ApplicationException("State command failed.");
-            var effectFailure = new ApplicationException("Effect command failed.");
-            using var store = new Store<int, int>(
-                update: (_, _) => TransitionResult<int>.ThenAsync((_, _) => stateCompletion.Task),
-                initialState: 0
-            );
-            using var observable = new ObservableStore<int, int, string>(
-                update: (_, _) => ThenAsync((_, _) => effectCompletion.Task),
-                initialState: 0
-            );
-
-            store.Dispatch(1);
-            observable.Dispatch(1);
-
-            var reported = CaptureGlobalReports(() =>
-            {
-                stateCompletion.TrySetException(stateFailure);
-                effectCompletion.TrySetException(effectFailure);
-            });
-
-            Assert.That(reported, Is.EqualTo(new[] { stateFailure, effectFailure }));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
-            Assert.Throws<ObjectDisposedException>(() => observable.Dispatch(2));
-        }
-
-        [Test]
         public void SchedulingFailure_WhenLocalHandlerThrows_ReportsBothFailuresAndLeavesStoreUsable()
         {
             var completion = new OperationCompletionSource<Cmd<int>>();

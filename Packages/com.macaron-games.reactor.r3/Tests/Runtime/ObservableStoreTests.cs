@@ -114,8 +114,8 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void State_WhenInitialObserverCompletesPendingCommand_RegistersBeforePublishingFollowUp()
         {
-            var completion = new OperationCompletionSource<Cmd<int>>();
-            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var completion = new TaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>(async (_, _) => await completion.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new ObservableStore<int, int>(
                 update: (_, intent) => TransitionResult<int>.Commit(intent, then: operation),
@@ -197,14 +197,14 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenCancellationAndStreamCompletionFail_PreservesBothFailures()
         {
-            var completionSource = new OperationCompletionSource<Cmd<int>>();
+            var completionSource = new TaskCompletionSource<Cmd<int>>();
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var streamCompletionFailure = new InvalidOperationException("State subscription disposal failed.");
-            var operation = Cmd.Defer<int>((_, token) =>
+            var operation = Cmd.Defer<int>(async (_, token) =>
             {
                 token.Register(() => throw cancellationFailure);
 
-                return completionSource.Task;
+                return await completionSource.Task;
             });
             using var store = new ObservableStore<int, int, int>(
                 update: (_, _) => TransitionResult<int, int>.Then(operation),
@@ -338,14 +338,52 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void PendingOperations_WithoutLocalHandlers_UseCurrentGlobalHandlerAcrossStoreTypes()
+        {
+            var stateCompletion = new TaskCompletionSource<Cmd<int>>();
+            var effectCompletion = new TaskCompletionSource<Cmd<int, string>>();
+            var stateFailure = new ApplicationException("State command failed.");
+            var effectFailure = new ApplicationException("Effect command failed.");
+            using var store = new Store<int, int>(
+                update: (_, _) => TransitionResult<int>.ThenAsync(async (_, _) => await stateCompletion.Task),
+                initialState: 0
+            );
+            using var observable = new ObservableStore<int, int, string>(
+                update: (_, _) => TransitionResult<int, string>.ThenAsync(async (_, _) => await effectCompletion.Task),
+                initialState: 0
+            );
+            var reported = new List<Exception>();
+            var previousHandler = Store.UnhandledExceptionHandler;
+
+            store.Dispatch(1);
+            observable.Dispatch(1);
+
+            Store.UnhandledExceptionHandler = reported.Add;
+
+            try
+            {
+                stateCompletion.TrySetException(stateFailure);
+                effectCompletion.TrySetException(effectFailure);
+            }
+            finally
+            {
+                Store.UnhandledExceptionHandler = previousHandler;
+            }
+
+            Assert.That(reported, Is.EqualTo(new[] { stateFailure, effectFailure }));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.Throws<ObjectDisposedException>(() => observable.Dispatch(2));
+        }
+
+        [Test]
         public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndKeepsStoreActive()
         {
-            var completion = new OperationCompletionSource<Cmd<int>>();
+            var completion = new TaskCompletionSource<Cmd<int>>();
             var cancellation = new OperationCanceledException("Scheduling was canceled.");
             var reported = new List<Exception>();
             using var store = new ObservableStore<int, int>(
                 update: (_, intent) => intent == 1
-                    ? TransitionResult<int>.ThenAsync((_, _) => completion.Task)
+                    ? TransitionResult<int>.ThenAsync(async (_, _) => await completion.Task)
                     : TransitionResult<int>.Commit(intent),
                 initialState: 0,
                 scheduleAsyncCompletion: _ => throw cancellation,
@@ -363,8 +401,8 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
         {
-            var completion = new OperationCompletionSource<Cmd<int, int>>();
-            var operation = Cmd.Defer<int, int>((_, _) => completion.Task);
+            var completion = new TaskCompletionSource<Cmd<int, int>>();
+            var operation = Cmd.Defer<int, int>(async (_, _) => await completion.Task);
             var failure = new InvalidOperationException("The pending command failed.");
             var reportedFailures = new List<Exception>();
             using var store = new ObservableStore<int, int, int>(
