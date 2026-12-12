@@ -23,14 +23,14 @@ namespace Macaron.Reactor
             Func<TState, TIntent, TransitionResult<TState>> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         )
         {
             _store = new ObservableStore<TState, TIntent, NoEffect>(
                 update: (state, intent) => update(state, intent),
                 initialState,
                 scheduleAsyncCompletion,
-                reportCleanupFailure
+                reportUnhandledException
             );
         }
         #endregion

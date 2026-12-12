@@ -339,38 +339,53 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndKeepsStoreActive()
+        {
+            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var cancellation = new OperationCanceledException("Scheduling was canceled.");
+            var reported = new List<Exception>();
+            using var store = new ObservableStore<int, int>(
+                update: (_, intent) => intent == 1
+                    ? TransitionResult<int>.ThenAsync((_, _) => completion.Task)
+                    : TransitionResult<int>.Commit(intent),
+                initialState: 0,
+                scheduleAsyncCompletion: _ => throw cancellation,
+                reportUnhandledException: reported.Add
+            );
+
+            store.Dispatch(1);
+            completion.TrySetResult(Cmd<int>.None);
+            store.Dispatch(2);
+
+            Assert.That(reported, Is.EqualTo(new[] { cancellation }));
+            Assert.That(store.State.CurrentValue, Is.EqualTo(2));
+        }
+
+        [Test]
         public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
         {
             var completion = new UniTaskCompletionSource<Cmd<int, int>>();
             var operation = Cmd.Defer<int, int>((_, _) => completion.Task);
             var failure = new InvalidOperationException("The pending command failed.");
+            var reportedFailures = new List<Exception>();
             using var store = new ObservableStore<int, int, int>(
                 update: (_, intent) => TransitionResult<int, int>.Commit(intent, then: operation),
-                initialState: 0
+                initialState: 0,
+                reportUnhandledException: reportedFailures.Add
             );
             var notifications = new List<string>();
-            var reportedFailures = new List<Exception>();
             using var effects = store.Effects.Subscribe(_ => { }, _ => notifications.Add("Effects completed"));
 
             store.Dispatch(1);
 
-            UniTaskScheduler.UnobservedTaskException += reportedFailures.Add;
-
-            try
-            {
-                using var states = store.State.Subscribe(
-                    onNext: _ =>
-                    {
-                        completion.TrySetException(failure);
-                        notifications.Add("Initial callback finished");
-                    },
-                    onCompleted: _ => notifications.Add("State completed")
-                );
-            }
-            finally
-            {
-                UniTaskScheduler.UnobservedTaskException -= reportedFailures.Add;
-            }
+            using var states = store.State.Subscribe(
+                onNext: _ =>
+                {
+                    completion.TrySetException(failure);
+                    notifications.Add("Initial callback finished");
+                },
+                onCompleted: _ => notifications.Add("State completed")
+            );
 
             Assert.That(reportedFailures, Is.EqualTo(new[] { failure }));
             Assert.That(

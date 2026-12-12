@@ -22,12 +22,12 @@ namespace Macaron.Reactor
             Func<TState, TIntent, TransitionResult<TState, TEffect>> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         ) : this(new Store<TState, TIntent, TEffect>(
             update,
             initialState,
             scheduleAsyncCompletion,
-            reportCleanupFailure
+            reportUnhandledException
         ))
         {
         }
@@ -36,12 +36,12 @@ namespace Macaron.Reactor
             Update<TState, TIntent, TEffect> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         ) : this(new Store<TState, TIntent, TEffect>(
             update,
             initialState,
             scheduleAsyncCompletion,
-            reportCleanupFailure
+            reportUnhandledException
         ))
         {
         }

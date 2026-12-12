@@ -15,26 +15,6 @@ namespace Macaron.Reactor.Tests
 {
     public sealed class StoreThreadingTests
     {
-        private static List<Exception> CaptureAsyncExceptions(Action action)
-        {
-            var reported = new List<Exception>();
-            var dispatchOnMainThread = UniTaskScheduler.DispatchUnityMainThread;
-            UniTaskScheduler.DispatchUnityMainThread = false;
-            UniTaskScheduler.UnobservedTaskException += reported.Add;
-
-            try
-            {
-                action();
-            }
-            finally
-            {
-                UniTaskScheduler.UnobservedTaskException -= reported.Add;
-                UniTaskScheduler.DispatchUnityMainThread = dispatchOnMainThread;
-            }
-
-            return reported;
-        }
-
         [Test]
         public void Dispatch_FromAnotherThread_ThrowsBeforeUpdatingState()
         {
@@ -94,18 +74,17 @@ namespace Macaron.Reactor.Tests
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             Action<Action>? scheduler = withScheduler ? static callback => callback() : null;
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => Commit(state + intent, then: operation),
                 initialState: 0,
-                scheduleAsyncCompletion: scheduler
+                scheduleAsyncCompletion: scheduler,
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureAsyncExceptions(() =>
-            {
-                Task.Run(() => completionSource.TrySetResult(followUp)).GetAwaiter().GetResult();
-            });
+            Task.Run(() => completionSource.TrySetResult(followUp)).GetAwaiter().GetResult();
 
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
@@ -122,6 +101,7 @@ namespace Macaron.Reactor.Tests
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Operation failed on a worker thread.");
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) =>
                 {
@@ -130,15 +110,13 @@ namespace Macaron.Reactor.Tests
                         then: intent == 1 ? operation : Cmd<int, string>.None
                     );
                 },
-                initialState: 0
+                initialState: 0,
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureAsyncExceptions(() =>
-            {
-                Task.Run(() => completionSource.TrySetException(failure)).GetAwaiter().GetResult();
-            });
+            Task.Run(() => completionSource.TrySetException(failure)).GetAwaiter().GetResult();
 
             store.Dispatch(2);
 
@@ -182,10 +160,12 @@ namespace Macaron.Reactor.Tests
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Scheduled operation failed.");
             var scheduled = new ConcurrentQueue<Action>();
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, _, _) => Commit(state, then: operation),
                 initialState: 0,
-                scheduleAsyncCompletion: scheduled.Enqueue
+                scheduleAsyncCompletion: scheduled.Enqueue,
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
@@ -194,7 +174,7 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(scheduled.TryDequeue(out var callback), Is.True);
 
-            var reported = CaptureAsyncExceptions(callback!);
+            callback!();
 
             Assert.That(reported, Is.EqualTo(new[] { failure }));
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
@@ -208,6 +188,7 @@ namespace Macaron.Reactor.Tests
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
             var scheduled = new ConcurrentQueue<Action>();
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, intent) => intent == 1 ? Then(operation) : Commit(state + intent),
                 initialState: 0,
@@ -216,15 +197,13 @@ namespace Macaron.Reactor.Tests
                     scheduled.Enqueue(callback);
 
                     throw schedulingFailure;
-                }
+                },
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureAsyncExceptions(() =>
-            {
-                Task.Run(() => completionSource.TrySetException(operationFailure)).GetAwaiter().GetResult();
-            });
+            Task.Run(() => completionSource.TrySetException(operationFailure)).GetAwaiter().GetResult();
 
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<AggregateException>());
@@ -238,11 +217,11 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(scheduled.TryDequeue(out var callback), Is.True);
 
-            var lateReports = CaptureAsyncExceptions(callback!);
+            callback!();
 
             store.Dispatch(2);
 
-            Assert.That(lateReports, Is.Empty);
+            Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(store.CurrentState, Is.EqualTo(2));
         }
 
@@ -253,6 +232,7 @@ namespace Macaron.Reactor.Tests
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Scheduler failed after invoking completion.");
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (_, _) => Then(operation),
                 initialState: 0,
@@ -261,12 +241,13 @@ namespace Macaron.Reactor.Tests
                     callback();
 
                     throw schedulingFailure;
-                }
+                },
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureAsyncExceptions(() => completionSource.TrySetException(operationFailure));
+            completionSource.TrySetException(operationFailure);
 
             Assert.That(reported, Is.EqualTo(new Exception[] { operationFailure, schedulingFailure }));
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
@@ -280,6 +261,7 @@ namespace Macaron.Reactor.Tests
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
             var scheduled = new ConcurrentQueue<Action>();
+            var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, intent) => Commit(state + intent, then: operation),
                 initialState: 0,
@@ -288,12 +270,13 @@ namespace Macaron.Reactor.Tests
                     scheduled.Enqueue(callback);
 
                     throw schedulingFailure;
-                }
+                },
+                reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureAsyncExceptions(() => completionSource.TrySetResult(followUp));
+            completionSource.TrySetResult(followUp);
 
             Assert.That(scheduled.TryDequeue(out var callback), Is.True);
 

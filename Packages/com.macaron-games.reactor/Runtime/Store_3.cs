@@ -20,7 +20,6 @@ namespace Macaron.Reactor
             OperationCanceledException operationCanceledException
         )
         {
-            // UniTask는 기본 설정에서 취소 예외를 보고하지 않는다. Store의 실패가 누락되지 않도록 예외를 감싼다.
             return new InvalidOperationException(
                 message: "An asynchronous command was canceled while the store was still active.",
                 innerException: operationCanceledException
@@ -31,7 +30,7 @@ namespace Macaron.Reactor
         #region Fields
         private readonly UpdateHandler _updateHandler;
         private readonly Action<Action>? _scheduleAsyncCompletion;
-        private readonly Action<Exception>? _reportCleanupFailure;
+        private readonly Action<Exception>? _reportUnhandledException;
 
         private readonly int _ownerThreadId;
         private readonly CancellationTokenSource _cancellationTokenSource;
@@ -62,12 +61,12 @@ namespace Macaron.Reactor
             Func<TState, TIntent, TransitionResult<TState, TEffect>> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         ) : this(
             updateHandler: new UpdateHandler(update),
             initialState,
             scheduleAsyncCompletion,
-            reportCleanupFailure
+            reportUnhandledException
         )
         {
         }
@@ -76,12 +75,12 @@ namespace Macaron.Reactor
             Update<TState, TIntent, TEffect> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         ) : this(
             updateHandler: new UpdateHandler(update),
             initialState,
             scheduleAsyncCompletion,
-            reportCleanupFailure
+            reportUnhandledException
         )
         {
         }
@@ -90,12 +89,12 @@ namespace Macaron.Reactor
             UpdateHandler updateHandler,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
-            Action<Exception>? reportCleanupFailure = null
+            Action<Exception>? reportUnhandledException = null
         )
         {
             _updateHandler = updateHandler;
             _scheduleAsyncCompletion = scheduleAsyncCompletion;
-            _reportCleanupFailure = reportCleanupFailure;
+            _reportUnhandledException = reportUnhandledException;
 
             _ownerThreadId = Environment.CurrentManagedThreadId;
             _cancellationTokenSource = new CancellationTokenSource();
@@ -333,22 +332,12 @@ namespace Macaron.Reactor
             _pendingItems.Clear();
             _pendingEffects.Clear();
 
-            var failure = CleanUpFaultedStore(dispatchFailure) ?? dispatchFailure;
+            CleanUpFaultedStore();
 
-            if (failure is null)
+            if (dispatchFailure is not null)
             {
-                return;
+                ExceptionDispatchInfo.Capture(dispatchFailure).Throw();
             }
-
-            if (dispatchFailure is null)
-            {
-                // 큐를 처리하는 동안 비동기 실패는 이미 UniTask에 전달됐으므로 정리 중 발생한 실패만 보고한다.
-                UniTask.FromException(failure).Forget();
-
-                return;
-            }
-
-            ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
         private TransitionResult<TState, TEffect> InvokeAction(Cmd<TState, TEffect> cmd, TState state)
@@ -518,14 +507,16 @@ namespace Macaron.Reactor
 
                     if (completionWasPending && operationFailure is not null)
                     {
-                        throw new AggregateException(
+                        ReportUnhandledException(new AggregateException(
                             "The asynchronous command failed, and scheduling its completion also failed.",
                             operationFailure,
                             schedulingFailure
-                        );
+                        ));
+
+                        return;
                     }
 
-                    throw;
+                    ReportUnhandledException(schedulingFailure);
                 }
 
                 #region Local Functions
@@ -537,14 +528,7 @@ namespace Macaron.Reactor
                         return;
                     }
 
-                    try
-                    {
-                        CompleteAsyncOperation(completion.nextCmd, completion.operationFailure);
-                    }
-                    catch (Exception exception)
-                    {
-                        UniTask.FromException(exception).Forget();
-                    }
+                    CompleteAsyncOperation(completion.nextCmd, completion.operationFailure);
                 }
                 #endregion
             }
@@ -556,42 +540,48 @@ namespace Macaron.Reactor
 
         private void CompleteAsyncOperation(Cmd<TState, TEffect> nextCmd, Exception? operationFailure)
         {
-            EnsureOwnerThread("Async command completion", operationFailure);
-
-            if (IsDisposingOrDisposed())
+            try
             {
-                return;
-            }
+                EnsureOwnerThread("Async command completion", operationFailure);
 
-            if (operationFailure is null)
-            {
-                try
+                if (IsDisposingOrDisposed())
+                {
+                    return;
+                }
+
+                if (operationFailure is null)
                 {
                     DispatchCore(nextCmd);
+
+                    return;
                 }
-                catch (OperationCanceledException exception)
-                {
-                    // UniTask는 기본 설정에서 OperationCanceledException을 미처리 예외로 보고하지 않는다.
-                    // 후속 명령을 디스패치하다 발생한 예외를 보고할 수 있도록 InvalidOperationException으로 감싼다.
-                    throw new InvalidOperationException(
-                        "Dispatch failed with a cancellation exception while processing an asynchronous command result.",
-                        exception
-                    );
-                }
+            }
+            catch (OperationCanceledException exception)
+            {
+                // 후속 명령을 실행하다 발생한 취소도 명령 처리 실패로 보고한다.
+                ReportUnhandledException(new InvalidOperationException(
+                    message: "Dispatch failed with a cancellation exception while processing an asynchronous command result.",
+                    innerException: exception
+                ));
+
+                return;
+            }
+            catch (Exception exception)
+            {
+                ReportUnhandledException(exception);
 
                 return;
             }
 
             _isFaulted = true;
 
-            // 디스패치 중이나 상태 구독을 등록하는 중에 비동기 작업이 실패하면
-            // 디스패치 큐를 처리하는 경로에서 Store를 정리한다.
-            if (!IsDispatchBlocked && CleanUpFaultedStore(operationFailure) is { } combinedFailure)
+            // 디스패치나 첫 상태 전달이 진행 중이면 큐 처리를 마칠 때 Store를 정리한다.
+            if (!IsDispatchBlocked)
             {
-                throw combinedFailure;
+                CleanUpFaultedStore();
             }
 
-            ExceptionDispatchInfo.Capture(operationFailure).Throw();
+            ReportUnhandledException(operationFailure);
         }
 
         private void EnsureOwnerThread(string operation, Exception? operationFailure = null)
@@ -601,9 +591,9 @@ namespace Macaron.Reactor
             if (currentThreadId != _ownerThreadId)
             {
                 throw new InvalidOperationException(
-                    $"{operation} must run on the thread that created the store. " +
+                    message: $"{operation} must run on the thread that created the store. " +
                     $"The expected thread ID is {_ownerThreadId}, and the current thread ID is {currentThreadId}.",
-                    operationFailure
+                    innerException: operationFailure
                 );
             }
         }
@@ -621,7 +611,7 @@ namespace Macaron.Reactor
             }
         }
 
-        private AggregateException? CleanUpFaultedStore(Exception? originalFailure)
+        private void CleanUpFaultedStore()
         {
             Debug.Assert(_isFaulted, "Fault cleanup requires a faulted store.");
 
@@ -631,29 +621,31 @@ namespace Macaron.Reactor
             }
             catch (Exception cleanupException)
             {
-                // 원래 실패가 호출자나 UniTask 스케줄러에 전달되도록 정리 예외는 별도로 보고한다.
-                try
-                {
-                    if (_reportCleanupFailure is { } report)
-                    {
-                        report(cleanupException);
-                    }
-                    else
-                    {
-                        Debug.LogException(cleanupException);
-                    }
-                }
-                catch (Exception reportingException)
-                {
-                    const string message = "Store cleanup failed, and reporting the cleanup failure also failed.";
+                ReportUnhandledException(cleanupException);
+            }
+        }
 
-                    return originalFailure is null
-                        ? new AggregateException(message, cleanupException, reportingException)
-                        : new AggregateException(message, originalFailure, cleanupException, reportingException);
-                }
+        private void ReportUnhandledException(Exception exception)
+        {
+            if (_reportUnhandledException is null)
+            {
+                Store.UnhandledExceptionHandler(exception);
+
+                return;
             }
 
-            return null;
+            try
+            {
+                _reportUnhandledException(exception);
+            }
+            catch (Exception reportingException)
+            {
+                Store.UnhandledExceptionHandler(new AggregateException(
+                    "The store failed to report an unhandled exception.",
+                    exception,
+                    reportingException
+                ));
+            }
         }
         #endregion
     }
