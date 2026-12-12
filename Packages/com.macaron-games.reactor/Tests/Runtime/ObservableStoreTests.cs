@@ -61,9 +61,9 @@ namespace Macaron.Reactor.Tests
         public void State_WhenInitialObserverDispatches_RegistersBeforePublishingStateAndEffects()
         {
             using var store = new ObservableStore<int, int, int>(
-                update: static (_, intent, emitEffect) =>
+                update: static (_, intent, effects) =>
                 {
-                    emitEffect(intent);
+                    effects.Enqueue(intent);
                     return TransitionResult<int, int>.Commit(intent);
                 },
                 initialState: 0
@@ -144,9 +144,9 @@ namespace Macaron.Reactor.Tests
         public void Effects_WhenSubscribedAfterAnEmission_ReceivesOnlyNewEffectsUntilUnsubscribed()
         {
             using var store = new ObservableStore<int, int, int>(
-                update: static (_, intent, emitEffect) =>
+                update: static (_, intent, effects) =>
                 {
-                    emitEffect(intent);
+                    effects.Enqueue(intent);
                     return TransitionResult<int, int>.None;
                 },
                 initialState: 0

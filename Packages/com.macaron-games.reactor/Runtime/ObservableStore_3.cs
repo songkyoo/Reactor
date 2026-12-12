@@ -33,7 +33,7 @@ namespace Macaron.Reactor
         }
 
         public ObservableStore(
-            Func<TState, TIntent, Action<TEffect>, TransitionResult<TState, TEffect>> update,
+            Update<TState, TIntent, TEffect> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
             Action<Exception>? reportCleanupFailure = null

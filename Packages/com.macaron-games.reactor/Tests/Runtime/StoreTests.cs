@@ -37,16 +37,16 @@ namespace Macaron.Reactor.Tests
             return reported;
         }
 
-        [TestCase(false, TestName = "Dispatch_WithoutEmitEffectParameter_CommitsEachUpdateInOrder")]
-        [TestCase(true, TestName = "Dispatch_WithEmitEffectParameter_CommitsEachUpdateInOrder")]
-        public void Dispatch_WithoutFollowUp_CommitsEachUpdateInOrder(bool withEmitEffectParameter)
+        [TestCase(false, TestName = "Dispatch_WithoutEffectsParameter_CommitsEachUpdateInOrder")]
+        [TestCase(true, TestName = "Dispatch_WithEffectsParameter_CommitsEachUpdateInOrder")]
+        public void Dispatch_WithoutFollowUp_CommitsEachUpdateInOrder(bool withEffectsParameter)
         {
             const int initialState = 3;
             Func<int, int, TransitionResult<int, string>> update = static (state, intent) =>
             {
                 return Commit(state * 10 + intent);
             };
-            using var store = withEmitEffectParameter
+            using var store = withEffectsParameter
                 ? new Store<int, int, string>((state, intent, _) => update(state, intent), initialState)
                 : new Store<int, int, string>(update, initialState);
             var states = new List<int>();
@@ -66,9 +66,9 @@ namespace Macaron.Reactor.Tests
         public void Dispatch_WhenUpdateEmitsAnEffect_PublishesItOncePerDispatch()
         {
             using var store = new Store<int, int, int>(
-                update: static (_, intent, emitEffect) =>
+                update: static (_, intent, effects) =>
                 {
-                    emitEffect(intent);
+                    effects.Enqueue(intent);
 
                     return TransitionResult<int, int>.Commit(intent);
                 },
@@ -85,13 +85,46 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenUpdateAndFollowUpEnqueueEffects_PublishesEachInOrderAfterCommit()
+        {
+            StateAction<int, string> reportTotal = static (state, effects) => effects.Enqueue($"total {state}");
+            Cmd<int, string> followUp = reportTotal;
+            Update<int, int, string> update = (state, amount, effects) =>
+            {
+                for (var i = 1; i <= amount; i++)
+                {
+                    effects.Enqueue($"item {state + i}");
+                }
+
+                return Commit(state + amount, then: followUp);
+            };
+            using var store = new Store<int, int, string>(update, initialState: 0);
+            var notifications = new List<string>();
+
+            store.StateCommitted += state => notifications.Add($"state {state}");
+            store.EffectEmitted += notifications.Add;
+
+            store.Dispatch(2);
+            store.Dispatch(1);
+
+            Assert.That(
+                notifications,
+                Is.EqualTo(new[]
+                {
+                    "state 2", "item 1", "item 2", "total 2",
+                    "state 3", "item 3", "total 3"
+                })
+            );
+        }
+
+        [Test]
         public void Dispatch_WhenEffectHandlersChangeDuringNotification_AppliesChangesToNextEffect()
         {
             using var store = new Store<int, int, int>(
-                update: static (_, _, emitEffect) =>
+                update: static (_, _, effects) =>
                 {
-                    emitEffect(1);
-                    emitEffect(2);
+                    effects.Enqueue(1);
+                    effects.Enqueue(2);
 
                     return TransitionResult<int, int>.None;
                 },
@@ -159,11 +192,11 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenUpdateHasNoEmitEffectParameter_EmitsEffectFromFollowUpCommand()
+        public void Dispatch_WhenUpdateHasNoEffectsParameter_EmitsEffectFromFollowUpCommand()
         {
-            var followUp = Cmd.Apply<int, string>(static (state, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (state, effects) =>
             {
-                emitEffect($"loaded {state}");
+                effects.Enqueue($"loaded {state}");
 
                 return Commit(state + 1);
             });
@@ -223,9 +256,9 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenEffectfulFollowUpReturnsNone_PublishesItsEffect()
         {
-            var followUp = Cmd.Apply<int, string>(static (_, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (_, effects) =>
             {
-                emitEffect("follow-up");
+                effects.Enqueue("follow-up");
 
                 return None;
             });
@@ -254,7 +287,7 @@ namespace Macaron.Reactor.Tests
                     {
                         return Commit(
                             nextState,
-                            then: static (current, emitEffect) => emitEffect($"effect {current}")
+                            then: static (current, effects) => effects.Enqueue($"effect {current}")
                         );
                     }
 
@@ -285,9 +318,9 @@ namespace Macaron.Reactor.Tests
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             using var store = new Store<int, int, string>(
-                update: (state, intent, emitEffect) =>
+                update: (state, intent, effects) =>
                 {
-                    emitEffect("updated");
+                    effects.Enqueue("updated");
 
                     return Commit(state + intent, then: operation);
                 },
@@ -329,12 +362,12 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void PendingOperation_WhenCompletingWithEffectAction_EmitsEffectWithStateAtExecution()
+        public void PendingOperation_WhenCompletingWithStateAction_EmitsEffectWithStateAtExecution()
         {
             const int intentWithOperation = 1;
             var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
-            var followUp = Cmd.Run<int, string>(static (state, emitEffect) => emitEffect($"saved {state}"));
+            var followUp = Cmd.Run<int, string>(static (state, effects) => effects.Enqueue($"saved {state}"));
             using var store = new Store<int, int, string>(
                 update: (state, intent) =>
                 {
@@ -943,9 +976,9 @@ namespace Macaron.Reactor.Tests
 
                 return completionSource.Task;
             });
-            var followUp = Cmd.Apply<int, string>(static (state, emitEffect) =>
+            var followUp = Cmd.Apply<int, string>(static (state, effects) =>
             {
-                emitEffect("late");
+                effects.Enqueue("late");
 
                 return Commit(state + 10);
             });

@@ -15,7 +15,7 @@ namespace Macaron.Reactor
         where TEffect : notnull
     {
         #region Fields
-        private readonly Update _update;
+        private readonly UpdateHandler _updateHandler;
         private readonly Action<Action>? _scheduleAsyncCompletion;
         private readonly Action<Exception>? _reportCleanupFailure;
 
@@ -33,7 +33,6 @@ namespace Macaron.Reactor
         private TState _state;
         private readonly Queue<DispatchItem> _pendingItems;
         private readonly Queue<TEffect> _pendingEffects;
-        private readonly Action<TEffect> _emitEffect;
         #endregion
 
         #region Properties
@@ -51,7 +50,7 @@ namespace Macaron.Reactor
             Action<Action>? scheduleAsyncCompletion = null,
             Action<Exception>? reportCleanupFailure = null
         ) : this(
-            update: new Update(update),
+            updateHandler: new UpdateHandler(update),
             initialState,
             scheduleAsyncCompletion,
             reportCleanupFailure
@@ -60,12 +59,12 @@ namespace Macaron.Reactor
         }
 
         public Store(
-            Func<TState, TIntent, Action<TEffect>, TransitionResult<TState, TEffect>> update,
+            Update<TState, TIntent, TEffect> update,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
             Action<Exception>? reportCleanupFailure = null
         ) : this(
-            update: new Update(update),
+            updateHandler: new UpdateHandler(update),
             initialState,
             scheduleAsyncCompletion,
             reportCleanupFailure
@@ -74,13 +73,13 @@ namespace Macaron.Reactor
         }
 
         private Store(
-            Update update,
+            UpdateHandler updateHandler,
             TState initialState,
             Action<Action>? scheduleAsyncCompletion = null,
             Action<Exception>? reportCleanupFailure = null
         )
         {
-            _update = update;
+            _updateHandler = updateHandler;
             _scheduleAsyncCompletion = scheduleAsyncCompletion;
             _reportCleanupFailure = reportCleanupFailure;
 
@@ -91,7 +90,6 @@ namespace Macaron.Reactor
             _state = initialState;
             _pendingItems = new Queue<DispatchItem>(capacity: 1);
             _pendingEffects = new Queue<TEffect>();
-            _emitEffect = _pendingEffects.Enqueue;
         }
         #endregion
 
@@ -231,13 +229,14 @@ namespace Macaron.Reactor
 
                     if (item.IsIntentOrSyncCmd)
                     {
+                        var effects = new Effects<TEffect>(_pendingEffects);
                         TransitionResult<TState, TEffect> result;
 
                         if (item.IsIntent)
                         {
                             var intent = (TIntent)item;
 
-                            result = _update.Invoke(currentState, intent, _emitEffect);
+                            result = _updateHandler.Handle(currentState, intent, effects);
                         }
                         else
                         {
@@ -245,10 +244,10 @@ namespace Macaron.Reactor
 
                             result = cmd.Tag switch
                             {
-                                Cmd.StateActionTag => InvokeStateAction(cmd, currentState),
-                                Cmd.EffectActionTag => InvokeEffectAction(cmd, currentState, _emitEffect),
+                                Cmd.StateActionTag => InvokeAction(cmd, currentState),
+                                Cmd.EffectActionTag => InvokeStateAction(cmd, currentState, effects),
                                 Cmd.StateTransitionTag => InvokeStateTransition(cmd, currentState),
-                                Cmd.EffectTransitionTag => InvokeEffectTransition(cmd, currentState, _emitEffect),
+                                Cmd.EffectTransitionTag => InvokeEffectTransition(cmd, currentState, effects),
                                 _ => throw new InvalidOperationException(
                                     $"Cannot execute a synchronous command with tag {cmd.Tag}."
                                 ),
@@ -338,7 +337,7 @@ namespace Macaron.Reactor
             ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
-        private static TransitionResult<TState, TEffect> InvokeStateAction(Cmd<TState, TEffect> cmd, TState state)
+        private static TransitionResult<TState, TEffect> InvokeAction(Cmd<TState, TEffect> cmd, TState state)
         {
             var action = cmd.Get<Action<TState>>();
 
@@ -347,15 +346,15 @@ namespace Macaron.Reactor
             return TransitionResult<TState, TEffect>.None;
         }
 
-        private static TransitionResult<TState, TEffect> InvokeEffectAction(
+        private static TransitionResult<TState, TEffect> InvokeStateAction(
             Cmd<TState, TEffect> cmd,
             TState state,
-            Action<TEffect> emitEffect
+            Effects<TEffect> effects
         )
         {
-            var action = cmd.Get<Action<TState, Action<TEffect>>>();
+            var action = cmd.Get<StateAction<TState, TEffect>>();
 
-            action(state, emitEffect);
+            action(state, effects);
 
             return TransitionResult<TState, TEffect>.None;
         }
@@ -370,12 +369,12 @@ namespace Macaron.Reactor
         private TransitionResult<TState, TEffect> InvokeEffectTransition(
             Cmd<TState, TEffect> cmd,
             TState state,
-            Action<TEffect> emitEffect
+            Effects<TEffect> effects
         )
         {
             var transition = cmd.Get<Transition<TState, TEffect>>();
 
-            return transition(state, emitEffect);
+            return transition(state, effects);
         }
 
         private UniTask InvokeStateAsyncOperation(

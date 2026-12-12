@@ -6,7 +6,7 @@ namespace Macaron.Reactor
 {
     partial class Store<TState, TIntent, TEffect>
     {
-        private readonly struct Update
+        private readonly struct UpdateHandler
         {
             #region Fields
             private readonly int _tag;
@@ -14,13 +14,13 @@ namespace Macaron.Reactor
             #endregion
 
             #region Constructors
-            public Update(Func<TState, TIntent, TransitionResult<TState, TEffect>> fn)
+            public UpdateHandler(Func<TState, TIntent, TransitionResult<TState, TEffect>> fn)
             {
                 _tag = 1;
                 _fn = fn;
             }
 
-            public Update(Func<TState, TIntent, Action<TEffect>, TransitionResult<TState, TEffect>> fn)
+            public UpdateHandler(Update<TState, TIntent, TEffect> fn)
             {
                 _tag = 2;
                 _fn = fn;
@@ -28,19 +28,19 @@ namespace Macaron.Reactor
             #endregion
 
             #region Methods
-            public TransitionResult<TState, TEffect> Invoke(TState state, TIntent intent, Action<TEffect> emitEffect)
+            public TransitionResult<TState, TEffect> Handle(TState state, TIntent intent, Effects<TEffect> effects)
             {
                 if (_tag is 1)
                 {
-                    var fn = ((Func<TState, TIntent, TransitionResult<TState, TEffect>>)_fn);
+                    var fn = (Func<TState, TIntent, TransitionResult<TState, TEffect>>)_fn;
 
                     return fn(state, intent);
                 }
                 else if (_tag is 2)
                 {
-                    var fn = ((Func<TState, TIntent, Action<TEffect>, TransitionResult<TState, TEffect>>)_fn);
+                    var fn = (Update<TState, TIntent, TEffect>)_fn;
 
-                    return fn(state, intent, emitEffect);
+                    return fn(state, intent, effects);
                 }
                 else
                 {

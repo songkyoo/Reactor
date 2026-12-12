@@ -19,7 +19,7 @@ namespace Macaron.Reactor
             return new Cmd<TState, TEffect>(Cmd.StateActionTag, action);
         }
 
-        public static implicit operator Cmd<TState, TEffect>(Action<TState, Action<TEffect>> action)
+        public static implicit operator Cmd<TState, TEffect>(StateAction<TState, TEffect> action)
         {
             return new Cmd<TState, TEffect>(Cmd.EffectActionTag, action);
         }

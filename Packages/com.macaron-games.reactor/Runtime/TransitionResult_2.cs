@@ -22,7 +22,7 @@ namespace Macaron.Reactor
             return new TransitionResult<TState, TEffect>(nextState, then);
         }
 
-        public static TransitionResult<TState, TEffect> Commit(TState nextState, Action<TState, Action<TEffect>> then)
+        public static TransitionResult<TState, TEffect> Commit(TState nextState, StateAction<TState, TEffect> then)
         {
             return Commit(nextState, Cmd.Run(then));
         }

@@ -19,7 +19,7 @@ namespace Macaron.Reactor
             return new Cmd<TState>(StateActionTag, action);
         }
 
-        public static Cmd<TState, TEffect> Run<TState, TEffect>(Action<TState, Action<TEffect>> action)
+        public static Cmd<TState, TEffect> Run<TState, TEffect>(StateAction<TState, TEffect> action)
             where TState : notnull
             where TEffect : notnull
         {
