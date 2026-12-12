@@ -3,9 +3,6 @@
     "name": "Gyu Song",
     "url": "https://github.com/songkyoo"
   },
-  "dependencies": {
-    "com.cysharp.unitask": "2.5.11"
-  },
   "displayName": "Reactor",
   "license": "Unlicense",
   "licensesUrl": "https://unlicense.org/",

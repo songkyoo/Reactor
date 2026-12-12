@@ -3,11 +3,13 @@
 #nullable enable
 
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
-using Cysharp.Threading.Tasks;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 
 using static Macaron.Reactor.TransitionResult<int, string>;
 
@@ -15,6 +17,22 @@ namespace Macaron.Reactor.Tests
 {
     public sealed class StoreThreadingTests
     {
+        private static void DispatchWithoutSynchronizationContext(Store<int, int, string> store, int intent)
+        {
+            // 워커에서 완료 처리가 시작되도록 ValueTask가 Unity 컨텍스트를 캡처하지 않게 한다.
+            var context = SynchronizationContext.Current;
+
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+                store.Dispatch(intent);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+            }
+        }
+
         [Test]
         public void Dispatch_FromAnotherThread_ThrowsBeforeUpdatingState()
         {
@@ -66,11 +84,39 @@ namespace Macaron.Reactor.Tests
             Assert.That(state, Is.EqualTo(1));
         }
 
+#if !REACTOR_UNITASK && !REACTOR_AWAITABLE
+        [UnityTest]
+        public IEnumerator ValueTask_WhenWorkerCompletesTask_ResumesOnCapturedUnityContext()
+        {
+            var completion = new TaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => new ValueTask<Cmd<int>>(completion.Task));
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var ownerThread = Environment.CurrentManagedThreadId;
+            var commitThreads = new List<int>();
+            using var store = new Store<int, int>(
+                update: (state, intent) => TransitionResult<int>.Commit(state + intent, then: operation),
+                initialState: 0
+            );
+            store.StateCommitted += _ => commitThreads.Add(Environment.CurrentManagedThreadId);
+
+            store.Dispatch(1);
+            Task.Run(() => completion.SetResult(followUp)).GetAwaiter().GetResult();
+
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+
+            yield return null;
+            yield return null;
+
+            Assert.That(store.CurrentState, Is.EqualTo(11));
+            Assert.That(commitThreads, Is.EqualTo(new[] { ownerThread, ownerThread }));
+        }
+#endif
+
         [TestCase(false, TestName = "AsyncCompletion_FromAnotherThread_ReportsViolationBeforeApplyingFollowUp")]
         [TestCase(true, TestName = "AsyncCompletion_WithSchedulerOnWrongThread_ReportsViolationBeforeApplyingFollowUp")]
         public void AsyncCompletion_FromAnotherThread_ReportsViolationBeforeApplyingFollowUp(bool withScheduler)
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             Action<Action>? scheduler = withScheduler ? static callback => callback() : null;
@@ -82,7 +128,7 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
             Task.Run(() => completionSource.TrySetResult(followUp)).GetAwaiter().GetResult();
 
@@ -98,7 +144,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncFailure_FromAnotherThread_ReportsViolationAndLeavesStoreUsable()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Operation failed on a worker thread.");
             var reported = new List<Exception>();
@@ -114,7 +160,7 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
             Task.Run(() => completionSource.TrySetException(failure)).GetAwaiter().GetResult();
 
@@ -129,7 +175,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncCompletion_WithScheduler_AppliesFollowUpWhenOwnerRunsCallback()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var scheduled = new ConcurrentQueue<Action>();
@@ -139,7 +185,7 @@ namespace Macaron.Reactor.Tests
                 scheduleAsyncCompletion: scheduled.Enqueue
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
             Task.Run(() => completionSource.TrySetResult(followUp)).GetAwaiter().GetResult();
 
@@ -156,7 +202,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncFailure_WithScheduler_ReportsOriginalFailureWhenOwnerRunsCallback()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Scheduled operation failed.");
             var scheduled = new ConcurrentQueue<Action>();
@@ -168,7 +214,7 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
             Task.Run(() => completionSource.TrySetException(failure)).GetAwaiter().GetResult();
 
@@ -183,7 +229,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncFailure_WhenSchedulerThrowsBeforeCallback_ReportsBothFailuresAndIgnoresLateCallback()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");
@@ -201,7 +247,7 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
             Task.Run(() => completionSource.TrySetException(operationFailure)).GetAwaiter().GetResult();
 
@@ -228,7 +274,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncFailure_WhenSchedulerThrowsAfterCallback_ReportsEachFailureOnce()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Scheduler failed after invoking completion.");
@@ -256,7 +302,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void AsyncSuccess_WhenSchedulerThrows_ReportsSchedulingFailureAndIgnoresLateCallback()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var schedulingFailure = new InvalidOperationException("Could not schedule completion.");

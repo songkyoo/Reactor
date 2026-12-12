@@ -2,10 +2,10 @@
     "name": "Macaron.Reactor.Tests",
     "rootNamespace": "Macaron.Reactor.Tests",
     "references": [
-        "GUID:27619889b8ba8c24980f49ee34dbb44a",
-        "GUID:0acc523941302664db1f4e527237feb3",
-        "GUID:03920ac968093c546a719d5776144bf5",
-        "GUID:f51ebe6a0ceec4240a699833d6309b23"
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner",
+        "Macaron.Reactor",
+        "UniTask"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

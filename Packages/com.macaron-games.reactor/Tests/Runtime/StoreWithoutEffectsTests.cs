@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 
 using static Macaron.Reactor.TransitionResult<int>;
@@ -69,7 +68,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenAsyncCommandCompletes_AppliesFollowUpAfterScheduledCallback()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completion.Task);
             var followUp = Cmd.Apply<int>(static state => Commit(state * 10));
             var callbacks = new Queue<Action>();
@@ -107,7 +106,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WithPendingCommand_CancelsItsTokenAndRejectsDispatch()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var operationToken = CancellationToken.None;
             var operation = Cmd.Defer<int>((_, cancellationToken) =>
             {

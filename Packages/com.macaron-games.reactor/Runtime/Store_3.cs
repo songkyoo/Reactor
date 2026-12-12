@@ -1,11 +1,18 @@
+// ReSharper disable AsyncVoidMethod
+
 #nullable enable
 
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
-using Cysharp.Threading.Tasks;
 using UnityEngine;
+
+#if REACTOR_UNITASK
+using Cysharp.Threading.Tasks;
+#elif !REACTOR_AWAITABLE
+using System.Threading.Tasks;
+#endif
 
 namespace Macaron.Reactor
 {
@@ -287,24 +294,20 @@ namespace Macaron.Reactor
                     else if (item.IsCmd)
                     {
                         var cmd = (Cmd<TState, TEffect>)item;
-                        var asyncTransition = cmd.Tag switch
-                        {
-                            Cmd.StateAsyncOperationTag => InvokeStateAsyncOperation(
-                                cmd,
-                                currentState,
-                                _cancellationToken
-                            ),
-                            Cmd.EffectAsyncOperationTag => InvokeEffectAsyncOperation(
-                                cmd,
-                                currentState,
-                                _cancellationToken
-                            ),
-                            _ => throw new InvalidOperationException(
-                                $"Cannot execute an asynchronous command with tag {cmd.Tag}."
-                            ),
-                        };
 
-                        asyncTransition.Forget();
+                        switch (cmd.Tag)
+                        {
+                            case Cmd.StateAsyncOperationTag:
+                                InvokeStateAsyncOperation(cmd, currentState, _cancellationToken);
+                                break;
+                            case Cmd.EffectAsyncOperationTag:
+                                InvokeEffectAsyncOperation(cmd, currentState, _cancellationToken);
+                                break;
+                            default:
+                                throw new InvalidOperationException(
+                                    $"Cannot execute an asynchronous command with tag {cmd.Tag}."
+                                );
+                        }
                     }
                     else
                     {
@@ -380,7 +383,7 @@ namespace Macaron.Reactor
             return transition(state, effects);
         }
 
-        private UniTask InvokeStateAsyncOperation(
+        private void InvokeStateAsyncOperation(
             Cmd<TState, TEffect> cmd,
             TState state,
             CancellationToken cancellationToken
@@ -393,13 +396,20 @@ namespace Macaron.Reactor
             try
             {
                 var task = operation(state, cancellationToken);
+                var awaiter = task.GetAwaiter();
 
-                if (!task.Status.IsCompleted())
+                if (!awaiter.IsCompleted)
                 {
-                    return AwaitStateAsyncOperation(task);
+#if REACTOR_UNITASK
+                    AwaitStateAsyncOperation(task).Forget();
+#else
+                    AwaitStateAsyncOperation(task);
+#endif
+
+                    return;
                 }
 
-                nextCmd = task.GetAwaiter().GetResult();
+                nextCmd = awaiter.GetResult();
             }
             catch (OperationCanceledException operationCanceledException)
             {
@@ -407,11 +417,9 @@ namespace Macaron.Reactor
             }
 
             DispatchCore(nextCmd);
-
-            return UniTask.CompletedTask;
         }
 
-        private UniTask InvokeEffectAsyncOperation(
+        private void InvokeEffectAsyncOperation(
             Cmd<TState, TEffect> cmd,
             TState state,
             CancellationToken cancellationToken
@@ -424,13 +432,20 @@ namespace Macaron.Reactor
             try
             {
                 var task = operation(state, cancellationToken);
+                var awaiter = task.GetAwaiter();
 
-                if (!task.Status.IsCompleted())
+                if (!awaiter.IsCompleted)
                 {
-                    return AwaitEffectAsyncOperation(task);
+#if REACTOR_UNITASK
+                    AwaitEffectAsyncOperation(task).Forget();
+#else
+                    AwaitEffectAsyncOperation(task);
+#endif
+
+                    return;
                 }
 
-                nextCmd = task.GetAwaiter().GetResult();
+                nextCmd = awaiter.GetResult();
             }
             catch (OperationCanceledException operationCanceledException)
             {
@@ -438,11 +453,16 @@ namespace Macaron.Reactor
             }
 
             DispatchCore(nextCmd);
-
-            return UniTask.CompletedTask;
         }
 
-        private async UniTask AwaitStateAsyncOperation(UniTask<Cmd<TState>> task)
+        // 완료를 기다리는 호출자가 없으므로 작업의 성공과 실패를 모두 ResumeAsyncOperation에 전달한다.
+#if REACTOR_UNITASK
+        private async UniTaskVoid AwaitStateAsyncOperation(UniTask<Cmd<TState>> task)
+#elif REACTOR_AWAITABLE
+        private async void AwaitStateAsyncOperation(Awaitable<Cmd<TState>> task)
+#else
+        private async void AwaitStateAsyncOperation(ValueTask<Cmd<TState>> task)
+#endif
         {
             Cmd<TState, TEffect> nextCmd = default;
             Exception? operationFailure = null;
@@ -459,7 +479,13 @@ namespace Macaron.Reactor
             ResumeAsyncOperation(nextCmd, operationFailure);
         }
 
-        private async UniTask AwaitEffectAsyncOperation(UniTask<Cmd<TState, TEffect>> task)
+#if REACTOR_UNITASK
+        private async UniTaskVoid AwaitEffectAsyncOperation(UniTask<Cmd<TState, TEffect>> task)
+#elif REACTOR_AWAITABLE
+        private async void AwaitEffectAsyncOperation(Awaitable<Cmd<TState, TEffect>> task)
+#else
+        private async void AwaitEffectAsyncOperation(ValueTask<Cmd<TState, TEffect>> task)
+#endif
         {
             Cmd<TState, TEffect> nextCmd = default;
             Exception? operationFailure = null;

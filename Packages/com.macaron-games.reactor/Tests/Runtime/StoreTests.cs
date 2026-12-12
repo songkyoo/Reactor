@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
-using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -41,8 +40,8 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void PendingOperations_WithoutLocalHandlers_UseCurrentGlobalHandlerAcrossStoreTypes()
         {
-            var stateCompletion = new UniTaskCompletionSource<Cmd<int>>();
-            var effectCompletion = new UniTaskCompletionSource<Cmd<int, string>>();
+            var stateCompletion = new OperationCompletionSource<Cmd<int>>();
+            var effectCompletion = new OperationCompletionSource<Cmd<int, string>>();
             var stateFailure = new ApplicationException("State command failed.");
             var effectFailure = new ApplicationException("Effect command failed.");
             using var store = new Store<int, int>(
@@ -71,7 +70,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void SchedulingFailure_WhenLocalHandlerThrows_ReportsBothFailuresAndLeavesStoreUsable()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var schedulingFailure = new InvalidOperationException("Scheduling failed.");
             var handlerFailure = new ApplicationException("Store exception handler failed.");
             using var store = new Store<int, int>(
@@ -379,7 +378,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void PendingOperation_WhenCompletingWithNone_DoesNotPublishAnotherNotification()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             using var store = new Store<int, int, string>(
                 update: (state, intent, effects) =>
@@ -409,7 +408,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenPendingOperationReturnsFollowUp_AppliesIt()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new Store<int, int, string>(
@@ -429,7 +428,7 @@ namespace Macaron.Reactor.Tests
         public void PendingOperation_WhenCompletingWithStateAction_EmitsEffectWithStateAtExecution()
         {
             const int intentWithOperation = 1;
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var followUp = Cmd.Run<int, string>(static (state, effects) => effects.Enqueue($"saved {state}"));
             using var store = new Store<int, int, string>(
@@ -460,7 +459,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void PendingOperation_WhenFollowUpFails_ReportsOriginalExceptionAndDisposesStore()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Follow-up transition failed.");
             var followUp = Cmd.Apply<int>(_ => throw failure);
@@ -483,7 +482,7 @@ namespace Macaron.Reactor.Tests
             bool withScheduler
         )
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var cancellation = new OperationCanceledException("Follow-up transition failed.");
             var followUp = Cmd.Apply<int>(_ => throw cancellation);
@@ -516,12 +515,39 @@ namespace Macaron.Reactor.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void Dispatch_WhenAsyncOperationIsAlreadySuccessful_AppliesFollowUpWithoutScheduling(bool withEffectType)
+        {
+            var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
+            var operation = withEffectType
+                ? Cmd.Defer<int, string>((_, _) =>
+                {
+                    return OperationCompletionSource<Cmd<int, string>>.FromResult(followUp).Task;
+                })
+                : Cmd.Defer<int>((_, _) => OperationCompletionSource<Cmd<int>>.FromResult(followUp).Task);
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => Commit(state + intent, then: operation),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            store.Dispatch(1);
+
+            Assert.That(store.CurrentState, Is.EqualTo(11));
+            Assert.That(scheduled, Is.Empty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void Dispatch_WhenAsyncOperationIsAlreadyFaulted_ThrowsWithoutScheduling(bool withEffectType)
         {
             var failure = new ApplicationException("Async operation failed.");
             var operation = withEffectType
-                ? Cmd.Defer<int, string>((_, _) => UniTask.FromException<Cmd<int, string>>(failure))
-                : Cmd.Defer<int>((_, _) => UniTask.FromException<Cmd<int>>(failure));
+                ? Cmd.Defer<int, string>((_, _) =>
+                {
+                    return OperationCompletionSource<Cmd<int, string>>.FromException(failure).Task;
+                })
+                : Cmd.Defer<int>((_, _) => OperationCompletionSource<Cmd<int>>.FromException(failure).Task);
             var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
                 update: (state, _, _) => Commit(state, then: operation),
@@ -542,8 +568,11 @@ namespace Macaron.Reactor.Tests
         {
             var cancellationToken = new CancellationToken(canceled: true);
             var operation = withEffectType
-                ? Cmd.Defer<int, string>((_, _) => UniTask.FromCanceled<Cmd<int, string>>(cancellationToken))
-                : Cmd.Defer<int>((_, _) => UniTask.FromCanceled<Cmd<int>>(cancellationToken));
+                ? Cmd.Defer<int, string>((_, _) =>
+                {
+                    return OperationCompletionSource<Cmd<int, string>>.FromCanceled(cancellationToken).Task;
+                })
+                : Cmd.Defer<int>((_, _) => OperationCompletionSource<Cmd<int>>.FromCanceled(cancellationToken).Task);
             var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
                 update: (state, intent) => Commit(state + intent, then: operation),
@@ -553,7 +582,7 @@ namespace Macaron.Reactor.Tests
 
             var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(1));
 
-            Assert.That(thrown!.InnerException, Is.TypeOf<OperationCanceledException>());
+            Assert.That(thrown!.InnerException, Is.InstanceOf<OperationCanceledException>());
             var cancellation = (OperationCanceledException)thrown.InnerException!;
             Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
             Assert.That(scheduled, Is.Empty);
@@ -587,8 +616,8 @@ namespace Macaron.Reactor.Tests
         [TestCase(true)]
         public void PendingOperation_WhenCanceledExternally_ReportsFailureAndDisposesStore(bool withEffectType)
         {
-            var stateOnlyCompletion = new UniTaskCompletionSource<Cmd<int>>();
-            var effectfulCompletion = new UniTaskCompletionSource<Cmd<int, string>>();
+            var stateOnlyCompletion = new OperationCompletionSource<Cmd<int>>();
+            var effectfulCompletion = new OperationCompletionSource<Cmd<int, string>>();
             var operation = withEffectType
                 ? Cmd.Defer<int, string>((_, _) => effectfulCompletion.Task)
                 : Cmd.Defer<int>((_, _) => stateOnlyCompletion.Task);
@@ -609,7 +638,7 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
-            Assert.That(reported[0].InnerException, Is.TypeOf<OperationCanceledException>());
+            Assert.That(reported[0].InnerException, Is.InstanceOf<OperationCanceledException>());
             var cancellation = (OperationCanceledException)reported[0].InnerException!;
             Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
             Assert.That(store.CurrentState, Is.EqualTo(1));
@@ -619,7 +648,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void PendingOperation_WhenCanceledWithScheduler_ReportsFailureOnScheduledCompletion()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completion.Task);
             var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
@@ -639,14 +668,14 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
-            Assert.That(reported[0].InnerException, Is.TypeOf<OperationCanceledException>());
+            Assert.That(reported[0].InnerException, Is.InstanceOf<OperationCanceledException>());
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
         }
 
         [Test]
         public void PendingOperation_WhenCancellationIsHandled_AppliesFollowUpAndKeepsStoreUsable()
         {
-            var completion = new UniTaskCompletionSource<int>();
+            var completion = new OperationCompletionSource<int>();
             var operation = Cmd.Defer<int>(async (_, _) =>
             {
                 try
@@ -676,7 +705,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenPendingOperationFaultsDuringNotification_StopsQueueAndDisposesStore()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var queuedCommandRan = false;
             Cmd<int, string> queuedCommand = Cmd.Apply<int>(state =>
@@ -714,7 +743,7 @@ namespace Macaron.Reactor.Tests
             {
                 storeCancellation = cancellationToken;
 
-                return UniTask.FromResult(Cmd<int>.None);
+                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
             });
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => intent == 1
@@ -746,7 +775,7 @@ namespace Macaron.Reactor.Tests
             {
                 storeCancellation = cancellationToken;
 
-                return UniTask.FromResult(Cmd<int>.None);
+                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
             });
             using var store = new Store<int, int, string>(
                 update: (state, intent, _) => intent == 1
@@ -784,7 +813,7 @@ namespace Macaron.Reactor.Tests
             {
                 storeCancellation = cancellationToken;
 
-                return UniTask.FromResult(Cmd<int>.None);
+                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
             });
             using var store = new Store<int, int, string>(
                 update: (state, intent) => intent == 1
@@ -832,7 +861,7 @@ namespace Macaron.Reactor.Tests
         {
             var operationFailure = new InvalidOperationException("Pending operation failed.");
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var storeCancellation = CancellationToken.None;
             var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {
@@ -870,7 +899,7 @@ namespace Macaron.Reactor.Tests
             var operationFailure = new InvalidOperationException("Pending operation failed.");
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var handlerFailure = new ApplicationException("Store exception handler failed.");
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var localReports = new List<Exception>();
             var storeCancellation = CancellationToken.None;
             var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
@@ -926,7 +955,7 @@ namespace Macaron.Reactor.Tests
             var operationFailure = new InvalidOperationException("Pending operation failed.");
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var handlerFailure = new ApplicationException("Store exception handler failed.");
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var localReports = new List<Exception>();
             var storeCancellation = CancellationToken.None;
             var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
@@ -1045,7 +1074,7 @@ namespace Macaron.Reactor.Tests
             {
                 storeCancellation = cancellationToken;
 
-                return UniTask.FromResult(Cmd<int>.None);
+                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
             });
             using var store = new Store<int, int, string>(
                 update: (state, _, _) => Commit(state, then: operation),
@@ -1067,7 +1096,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenOperationCancelsWithLinkedToken_SkipsCompletionAndErrorReporting()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completion = new OperationCompletionSource<Cmd<int, string>>();
             var storeToken = CancellationToken.None;
             var operation = Cmd.Defer<int, string>((_, token) =>
             {
@@ -1086,11 +1115,12 @@ namespace Macaron.Reactor.Tests
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(storeToken);
             var linkedToken = linked.Token;
-            using var registration = linkedToken.Register(() => completion.TrySetCanceled(linkedToken));
+            var canceled = false;
+            using var registration = linkedToken.Register(() => canceled = completion.TrySetCanceled(linkedToken));
 
             var reported = CaptureGlobalReports(store.Dispose);
 
-            Assert.That(completion.Task.Status, Is.EqualTo(UniTaskStatus.Canceled));
+            Assert.That(canceled, Is.True);
             Assert.That(scheduled, Is.Empty);
             Assert.That(reported, Is.Empty);
         }
@@ -1098,7 +1128,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenPendingOperationLaterCompletes_IgnoresFollowUp()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new Store<int, int, string>(
@@ -1119,7 +1149,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenPendingOperationLaterFails_IgnoresFailure()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
             var failure = new ApplicationException("Operation failed after disposal.");
             using var store = new Store<int, int, string>(
@@ -1140,7 +1170,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenPendingOperationCompletesInCancellationCallback_IgnoresFollowUp()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int, string>>();
+            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var storeCancellation = CancellationToken.None;
             var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
             {

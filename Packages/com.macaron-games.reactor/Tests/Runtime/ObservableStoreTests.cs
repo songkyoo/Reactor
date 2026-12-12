@@ -7,7 +7,6 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
-using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using R3;
 
@@ -115,7 +114,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void State_WhenInitialObserverCompletesPendingCommand_RegistersBeforePublishingFollowUp()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completion.Task);
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             using var store = new ObservableStore<int, int>(
@@ -198,7 +197,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispose_WhenCancellationAndStreamCompletionFail_PreservesBothFailures()
         {
-            var completionSource = new UniTaskCompletionSource<Cmd<int>>();
+            var completionSource = new OperationCompletionSource<Cmd<int>>();
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
             var streamCompletionFailure = new InvalidOperationException("State subscription disposal failed.");
             var operation = Cmd.Defer<int>((_, token) =>
@@ -341,7 +340,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndKeepsStoreActive()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var completion = new OperationCompletionSource<Cmd<int>>();
             var cancellation = new OperationCanceledException("Scheduling was canceled.");
             var reported = new List<Exception>();
             using var store = new ObservableStore<int, int>(
@@ -364,7 +363,7 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
         {
-            var completion = new UniTaskCompletionSource<Cmd<int, int>>();
+            var completion = new OperationCompletionSource<Cmd<int, int>>();
             var operation = Cmd.Defer<int, int>((_, _) => completion.Task);
             var failure = new InvalidOperationException("The pending command failed.");
             var reportedFailures = new List<Exception>();
