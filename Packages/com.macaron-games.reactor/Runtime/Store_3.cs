@@ -14,6 +14,20 @@ namespace Macaron.Reactor
         where TIntent : notnull
         where TEffect : notnull
     {
+
+        #region Static
+        private static InvalidOperationException WrapUnhandledCancellation(
+            OperationCanceledException operationCanceledException
+        )
+        {
+            // UniTask는 기본 설정에서 취소 예외를 보고하지 않는다. Store의 실패가 누락되지 않도록 예외를 감싼다.
+            return new InvalidOperationException(
+                message: "An asynchronous command was canceled while the store was still active.",
+                innerException: operationCanceledException
+            );
+        }
+        #endregion
+
         #region Fields
         private readonly UpdateHandler _updateHandler;
         private readonly Action<Action>? _scheduleAsyncCompletion;
@@ -337,7 +351,7 @@ namespace Macaron.Reactor
             ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
-        private static TransitionResult<TState, TEffect> InvokeAction(Cmd<TState, TEffect> cmd, TState state)
+        private TransitionResult<TState, TEffect> InvokeAction(Cmd<TState, TEffect> cmd, TState state)
         {
             var action = cmd.Get<Action<TState>>();
 
@@ -346,7 +360,7 @@ namespace Macaron.Reactor
             return TransitionResult<TState, TEffect>.None;
         }
 
-        private static TransitionResult<TState, TEffect> InvokeStateAction(
+        private TransitionResult<TState, TEffect> InvokeStateAction(
             Cmd<TState, TEffect> cmd,
             TState state,
             Effects<TEffect> effects
@@ -398,9 +412,9 @@ namespace Macaron.Reactor
 
                 nextCmd = task.GetAwaiter().GetResult();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException operationCanceledException)
             {
-                return UniTask.CompletedTask;
+                throw WrapUnhandledCancellation(operationCanceledException);
             }
 
             DispatchCore(nextCmd);
@@ -429,9 +443,9 @@ namespace Macaron.Reactor
 
                 nextCmd = task.GetAwaiter().GetResult();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException operationCanceledException)
             {
-                return UniTask.CompletedTask;
+                throw WrapUnhandledCancellation(operationCanceledException);
             }
 
             DispatchCore(nextCmd);
@@ -447,10 +461,6 @@ namespace Macaron.Reactor
             try
             {
                 nextCmd = await task;
-            }
-            catch (OperationCanceledException)
-            {
-                return;
             }
             catch (Exception exception)
             {
@@ -469,10 +479,6 @@ namespace Macaron.Reactor
             {
                 nextCmd = await task;
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
             catch (Exception exception)
             {
                 operationFailure = exception;
@@ -483,6 +489,17 @@ namespace Macaron.Reactor
 
         private void ResumeAsyncOperation(Cmd<TState, TEffect> nextCmd, Exception? operationFailure)
         {
+            if (operationFailure is OperationCanceledException operationCanceledException)
+            {
+                // 작업은 연결된 토큰을 사용할 수 있으므로 예외에 담긴 토큰 대신 Store의 취소 여부를 확인한다.
+                if (_cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                operationFailure = WrapUnhandledCancellation(operationCanceledException);
+            }
+
             if (_scheduleAsyncCompletion is { } schedule)
             {
                 // 스케줄러가 있을 때만 콜백을 생성하도록 블록 안에서 완료 결과를 캡처한다.

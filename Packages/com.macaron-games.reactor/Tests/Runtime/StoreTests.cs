@@ -486,54 +486,54 @@ namespace Macaron.Reactor.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void Dispatch_WhenAsyncOperationIsAlreadyCanceled_CanDispatchAgain(bool withEffectType)
+        public void Dispatch_WhenAsyncOperationIsAlreadyCanceled_ThrowsAndDisposesStore(bool withEffectType)
         {
-            using var operationCancellation = new CancellationTokenSource();
-
-            operationCancellation.Cancel();
-
-            var cancellationToken = operationCancellation.Token;
+            var cancellationToken = new CancellationToken(canceled: true);
             var operation = withEffectType
                 ? Cmd.Defer<int, string>((_, _) => UniTask.FromCanceled<Cmd<int, string>>(cancellationToken))
                 : Cmd.Defer<int>((_, _) => UniTask.FromCanceled<Cmd<int>>(cancellationToken));
+            var scheduled = new Queue<Action>();
             using var store = new Store<int, int, string>(
-                update: (state, intent) => Commit(
-                    state + intent,
-                    then: intent == 1 ? operation : Cmd<int, string>.None
-                ),
-                initialState: 0
+                update: (state, intent) => Commit(state + intent, then: operation),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
             );
 
-            store.Dispatch(1);
-            store.Dispatch(2);
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(1));
 
-            Assert.That(store.CurrentState, Is.EqualTo(3));
+            Assert.That(thrown!.InnerException, Is.TypeOf<OperationCanceledException>());
+            var cancellation = (OperationCanceledException)thrown.InnerException!;
+            Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
+            Assert.That(scheduled, Is.Empty);
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void Dispatch_WhenAsyncOperationThrowsCancellationBeforeReturningTask_CanDispatchAgain(bool withEffectType)
+        public void Dispatch_WhenOperationThrowsCancellationBeforeReturningTask_WrapsItAndDisposesStore(
+            bool withEffectType
+        )
         {
+            var cancellation = new OperationCanceledException();
             var operation = withEffectType
-                ? Cmd.Defer<int, string>(static (_, _) => throw new OperationCanceledException())
-                : Cmd.Defer<int>(static (_, _) => throw new OperationCanceledException());
+                ? Cmd.Defer<int, string>((_, _) => throw cancellation)
+                : Cmd.Defer<int>((_, _) => throw cancellation);
             using var store = new Store<int, int, string>(
-                update: (state, intent) => Commit(
-                    state + intent,
-                    then: intent == 1 ? operation : Cmd<int, string>.None
-                ),
+                update: (state, intent) => Commit(state + intent, then: operation),
                 initialState: 0
             );
 
-            store.Dispatch(1);
-            store.Dispatch(2);
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(1));
 
-            Assert.That(store.CurrentState, Is.EqualTo(3));
+            Assert.That(thrown!.InnerException, Is.SameAs(cancellation));
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void PendingOperation_WhenCanceled_CanDispatchAgain(bool withEffectType)
+        public void PendingOperation_WhenCanceledExternally_ReportsFailureAndDisposesStore(bool withEffectType)
         {
             var stateOnlyCompletion = new UniTaskCompletionSource<Cmd<int>>();
             var effectfulCompletion = new UniTaskCompletionSource<Cmd<int, string>>();
@@ -541,25 +541,84 @@ namespace Macaron.Reactor.Tests
                 ? Cmd.Defer<int, string>((_, _) => effectfulCompletion.Task)
                 : Cmd.Defer<int>((_, _) => stateOnlyCompletion.Task);
             using var store = new Store<int, int, string>(
-                update: (state, intent) => Commit(
-                    state + intent,
-                    then: intent == 1 ? operation : Cmd<int, string>.None
-                ),
+                update: (state, intent) => Commit(state + intent, then: operation),
                 initialState: 0
             );
+            Func<CancellationToken, bool> cancel = withEffectType
+                ? effectfulCompletion.TrySetCanceled
+                : stateOnlyCompletion.TrySetCanceled;
             using var operationCancellation = new CancellationTokenSource();
+            var cancellationToken = operationCancellation.Token;
 
             store.Dispatch(1);
             operationCancellation.Cancel();
 
-            var canceled = withEffectType
-                ? effectfulCompletion.TrySetCanceled(operationCancellation.Token)
-                : stateOnlyCompletion.TrySetCanceled(operationCancellation.Token);
+            var reported = CaptureAsyncExceptions(() => cancel(cancellationToken));
 
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
+            Assert.That(reported[0].InnerException, Is.TypeOf<OperationCanceledException>());
+            var cancellation = (OperationCanceledException)reported[0].InnerException!;
+            Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
+            Assert.That(store.CurrentState, Is.EqualTo(1));
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void PendingOperation_WhenCanceledWithScheduler_ReportsFailureOnScheduledCompletion()
+        {
+            var completion = new UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => intent == 1 ? Then(operation) : Commit(state + intent),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            store.Dispatch(1);
+            completion.TrySetCanceled();
             store.Dispatch(2);
 
-            Assert.That(canceled, Is.True);
-            Assert.That(store.CurrentState, Is.EqualTo(3));
+            Assert.That(store.CurrentState, Is.EqualTo(2));
+            Assert.That(scheduled, Has.Count.EqualTo(1));
+
+            var reported = CaptureAsyncExceptions(scheduled.Dequeue());
+
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
+            Assert.That(reported[0].InnerException, Is.TypeOf<OperationCanceledException>());
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+        }
+
+        [Test]
+        public void PendingOperation_WhenCancellationIsHandled_AppliesFollowUpAndKeepsStoreUsable()
+        {
+            var completion = new UniTaskCompletionSource<int>();
+            var operation = Cmd.Defer<int>(async (_, _) =>
+            {
+                try
+                {
+                    await completion.Task;
+                    return Cmd<int>.None;
+                }
+                catch (OperationCanceledException)
+                {
+                    return Cmd.Apply<int>(static _ => TransitionResult<int>.Commit(0));
+                }
+            });
+            using var store = new Store<int, int, string>(
+                update: (state, intent) => intent == 1 ? Commit(1, then: operation) : Commit(state + intent),
+                initialState: 0
+            );
+            var states = new List<int>();
+            store.StateCommitted += states.Add;
+
+            store.Dispatch(1);
+            completion.TrySetCanceled();
+            store.Dispatch(2);
+
+            Assert.That(states, Is.EqualTo(new[] { 1, 0, 2 }));
         }
 
         [Test]
@@ -921,6 +980,37 @@ namespace Macaron.Reactor.Tests
             Assert.That(thrown!.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
             Assert.That(reportedFailures, Is.Empty);
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void Dispose_WhenOperationCancelsWithLinkedToken_SkipsCompletionAndErrorReporting()
+        {
+            var completion = new UniTaskCompletionSource<Cmd<int, string>>();
+            var storeToken = CancellationToken.None;
+            var operation = Cmd.Defer<int, string>((_, token) =>
+            {
+                storeToken = token;
+
+                return completion.Task;
+            });
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int, string>(
+                update: (_, _) => Then(operation),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            store.Dispatch(1);
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(storeToken);
+            var linkedToken = linked.Token;
+            using var registration = linkedToken.Register(() => completion.TrySetCanceled(linkedToken));
+
+            var reported = CaptureAsyncExceptions(store.Dispose);
+
+            Assert.That(completion.Task.Status, Is.EqualTo(UniTaskStatus.Canceled));
+            Assert.That(scheduled, Is.Empty);
+            Assert.That(reported, Is.Empty);
         }
 
         [Test]
