@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 
 namespace Macaron.Reactor
 {
+    /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='T:Macaron.Reactor.AsyncOperation`2']/*" />
 #if REACTOR_UNITASK
     public delegate UniTask<Cmd<TState, TEffect>> AsyncOperation<TState, TEffect>(
 #elif REACTOR_AWAITABLE

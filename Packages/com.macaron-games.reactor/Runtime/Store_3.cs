@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 
 namespace Macaron.Reactor
 {
+    /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='T:Macaron.Reactor.Store`3']/*" />
     public sealed partial class Store<TState, TIntent, TEffect> : IStore<TState, TIntent, TEffect>, IDisposable
         where TState : notnull
         where TIntent : notnull
@@ -64,6 +65,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region Constructors
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`3.#ctor(System.Func{`0,`1,Macaron.Reactor.TransitionResult{`0,`2}},`0,System.Action{System.Action},System.Action{System.Exception})']/*" />
         public Store(
             Func<TState, TIntent, TransitionResult<TState, TEffect>> update,
             TState initialState,
@@ -78,6 +80,7 @@ namespace Macaron.Reactor
         {
         }
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`3.#ctor(Macaron.Reactor.Update{`0,`1,`2},`0,System.Action{System.Action},System.Action{System.Exception})']/*" />
         public Store(
             Update<TState, TIntent, TEffect> update,
             TState initialState,
@@ -114,12 +117,16 @@ namespace Macaron.Reactor
         #endregion
 
         #region IStore<TState, TIntent, TEffect> Interface
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.Store`3.CurrentState']/*" />
         public TState CurrentState => _state;
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='E:Macaron.Reactor.Store`3.StateCommitted']/*" />
         public event Action<TState>? StateCommitted;
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='E:Macaron.Reactor.Store`3.EffectEmitted']/*" />
         public event Action<TEffect>? EffectEmitted;
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`3.Dispatch(`1)']/*" />
         public void Dispatch(TIntent intent)
         {
             EnsureOwnerThread(nameof(Dispatch));
@@ -131,6 +138,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region IDisposable Interface
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`3.Dispose']/*" />
         public void Dispose()
         {
             EnsureOwnerThread(nameof(Dispose));

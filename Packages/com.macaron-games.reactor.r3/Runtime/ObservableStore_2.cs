@@ -4,6 +4,7 @@ using System;
 
 namespace Macaron.Reactor
 {
+    /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='T:Macaron.Reactor.ObservableStore`2']/*" />
     public sealed class ObservableStore<TState, TIntent> : IObservableStore<TState, TIntent>, IDisposable
         where TState : notnull
         where TIntent : notnull
@@ -19,6 +20,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region Constructors
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='M:Macaron.Reactor.ObservableStore`2.#ctor(System.Func{`0,`1,Macaron.Reactor.TransitionResult{`0}},`0,System.Action{System.Action},System.Action{System.Exception})']/*" />
         public ObservableStore(
             Func<TState, TIntent, TransitionResult<TState>> update,
             TState initialState,
@@ -36,8 +38,10 @@ namespace Macaron.Reactor
         #endregion
 
         #region IObservableStore<TState, TIntent> Interface
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.ObservableStore`2.State']/*" />
         public ObservableProperty<TState> State => _store.State;
 
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='M:Macaron.Reactor.ObservableStore`2.Dispatch(`1)']/*" />
         public void Dispatch(TIntent intent)
         {
             _store.Dispatch(intent);
@@ -45,6 +49,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region IDisposable Interface
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='M:Macaron.Reactor.ObservableStore`2.Dispose']/*" />
         public void Dispose()
         {
             _store.Dispose();

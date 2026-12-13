@@ -4,6 +4,7 @@ using System;
 
 namespace Macaron.Reactor
 {
+    /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='T:Macaron.Reactor.Store`2']/*" />
     public sealed class Store<TState, TIntent> : IStore<TState, TIntent>, IDisposable
         where TState : notnull
         where TIntent : notnull
@@ -19,6 +20,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region Constructors
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`2.#ctor(System.Func{`0,`1,Macaron.Reactor.TransitionResult{`0}},`0,System.Action{System.Action},System.Action{System.Exception})']/*" />
         public Store(
             Func<TState, TIntent, TransitionResult<TState>> update,
             TState initialState,
@@ -36,14 +38,17 @@ namespace Macaron.Reactor
         #endregion
 
         #region IStore<TState, TIntent> Interface
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.Store`2.CurrentState']/*" />
         public TState CurrentState => _store.CurrentState;
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='E:Macaron.Reactor.Store`2.StateCommitted']/*" />
         public event Action<TState>? StateCommitted
         {
             add => _store.StateCommitted += value;
             remove => _store.StateCommitted -= value;
         }
 
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`2.Dispatch(`1)']/*" />
         public void Dispatch(TIntent intent)
         {
             _store.Dispatch(intent);
@@ -51,6 +56,7 @@ namespace Macaron.Reactor
         #endregion
 
         #region IDisposable Interface
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Store`2.Dispose']/*" />
         public void Dispose()
         {
             _store.Dispose();
