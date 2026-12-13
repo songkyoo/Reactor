@@ -1,6 +1,5 @@
 #nullable enable
 
-using System;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Macaron.Reactor
@@ -20,11 +19,6 @@ namespace Macaron.Reactor
         public static TransitionResult<TState, TEffect> Commit(TState nextState, Cmd<TState, TEffect> then)
         {
             return new TransitionResult<TState, TEffect>(nextState, then);
-        }
-
-        public static TransitionResult<TState, TEffect> Commit(TState nextState, StateAction<TState, TEffect> then)
-        {
-            return Commit(nextState, Cmd.Run(then));
         }
 
         public static TransitionResult<TState, TEffect> Commit(TState nextState, Transition<TState> then)
@@ -62,12 +56,12 @@ namespace Macaron.Reactor
             return Then(Cmd.Apply(transition));
         }
 
-        public static TransitionResult<TState, TEffect> ThenAsync(AsyncOperation<TState> operation)
+        public static TransitionResult<TState, TEffect> Then(AsyncOperation<TState> operation)
         {
             return Then(Cmd.Defer(operation));
         }
 
-        public static TransitionResult<TState, TEffect> ThenAsync(AsyncOperation<TState, TEffect> operation)
+        public static TransitionResult<TState, TEffect> Then(AsyncOperation<TState, TEffect> operation)
         {
             return Then(Cmd.Defer(operation));
         }

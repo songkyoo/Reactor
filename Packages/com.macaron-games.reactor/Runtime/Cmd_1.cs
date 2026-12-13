@@ -13,11 +13,6 @@ namespace Macaron.Reactor
         #endregion
 
         #region Conversion Operators
-        public static implicit operator Cmd<TState>(Action<TState> action)
-        {
-            return new Cmd<TState>(Cmd.StateActionTag, action);
-        }
-
         public static implicit operator Cmd<TState>(Transition<TState> transition)
         {
             return new Cmd<TState>(Cmd.StateTransitionTag, transition);

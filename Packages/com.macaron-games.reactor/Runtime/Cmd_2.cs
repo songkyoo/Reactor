@@ -14,16 +14,6 @@ namespace Macaron.Reactor
         #endregion
 
         #region Conversion Operators
-        public static implicit operator Cmd<TState, TEffect>(Action<TState> action)
-        {
-            return new Cmd<TState, TEffect>(Cmd.StateActionTag, action);
-        }
-
-        public static implicit operator Cmd<TState, TEffect>(StateAction<TState, TEffect> action)
-        {
-            return new Cmd<TState, TEffect>(Cmd.EffectActionTag, action);
-        }
-
         public static implicit operator Cmd<TState, TEffect>(Transition<TState> transition)
         {
             return new Cmd<TState, TEffect>(Cmd.StateTransitionTag, transition);
@@ -73,8 +63,7 @@ namespace Macaron.Reactor
         public bool IsNone => _fn is null;
 
         public bool IsSync => _tag
-            is Cmd.StateActionTag or Cmd.EffectActionTag
-            or Cmd.StateTransitionTag or Cmd.EffectTransitionTag;
+            is Cmd.StateTransitionTag or Cmd.EffectTransitionTag;
 
         public bool IsAsync => _tag
             is Cmd.StateAsyncOperationTag or Cmd.EffectAsyncOperationTag;

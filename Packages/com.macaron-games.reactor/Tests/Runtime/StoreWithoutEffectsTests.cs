@@ -33,7 +33,42 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenCommitHasVoidFollowUp_RunsItWithStateAtExecution()
+        public void Dispatch_WhenFollowUpReturnsNone_ReadsCurrentStateWithoutCommitting()
+        {
+            var observedStates = new List<int>();
+            var committedStates = new List<int>();
+            using var store = new Store<int, int>(
+                update: (_, _) => Then(state =>
+                {
+                    observedStates.Add(state);
+                    return None;
+                }),
+                initialState: 7
+            );
+
+            store.StateCommitted += committedStates.Add;
+
+            store.Dispatch(1);
+
+            Assert.That(observedStates, Is.EqualTo(new[] { 7 }));
+            Assert.That(committedStates, Is.Empty);
+        }
+
+        [Test]
+        public void Dispatch_WhenThenLambdaReturnsCommit_AppliesTransitionResult()
+        {
+            using var store = new Store<int, int>(
+                update: static (_, _) => Then(state => Commit(state + 1)),
+                initialState: 7
+            );
+
+            store.Dispatch(1);
+
+            Assert.That(store.CurrentState, Is.EqualTo(8));
+        }
+
+        [Test]
+        public void Dispatch_WhenCommitQueuesTransition_RunsItWithStateAtExecution()
         {
             const int intentWithFollowUp = 2;
             var notifications = new List<(string Kind, int State)>();
@@ -43,7 +78,11 @@ namespace Macaron.Reactor.Tests
                     var nextState = state + intent;
                     if (intent == intentWithFollowUp)
                     {
-                        return Commit(nextState, then: current => notifications.Add(("follow-up", current)));
+                        return Commit(nextState, then: current =>
+                        {
+                            notifications.Add(("follow-up", current));
+                            return None;
+                        });
                     }
 
                     return Commit(nextState);

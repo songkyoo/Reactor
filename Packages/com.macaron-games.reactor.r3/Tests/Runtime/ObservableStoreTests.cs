@@ -345,11 +345,11 @@ namespace Macaron.Reactor.Tests
             var stateFailure = new ApplicationException("State command failed.");
             var effectFailure = new ApplicationException("Effect command failed.");
             using var store = new Store<int, int>(
-                update: (_, _) => TransitionResult<int>.ThenAsync(async (_, _) => await stateCompletion.Task),
+                update: (_, _) => TransitionResult<int>.Then(async (_, _) => await stateCompletion.Task),
                 initialState: 0
             );
             using var observable = new ObservableStore<int, int, string>(
-                update: (_, _) => TransitionResult<int, string>.ThenAsync(async (_, _) => await effectCompletion.Task),
+                update: (_, _) => TransitionResult<int, string>.Then(async (_, _) => await effectCompletion.Task),
                 initialState: 0
             );
             var reported = new List<Exception>();
@@ -383,7 +383,7 @@ namespace Macaron.Reactor.Tests
             var reported = new List<Exception>();
             using var store = new ObservableStore<int, int>(
                 update: (_, intent) => intent == 1
-                    ? TransitionResult<int>.ThenAsync(async (_, _) => await completion.Task)
+                    ? TransitionResult<int>.Then(async (_, _) => await completion.Task)
                     : TransitionResult<int>.Commit(intent),
                 initialState: 0,
                 scheduleAsyncCompletion: _ => throw cancellation,

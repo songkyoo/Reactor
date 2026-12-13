@@ -1,30 +1,13 @@
 #nullable enable
 
-using System;
-
 namespace Macaron.Reactor
 {
     public readonly struct Cmd
     {
-        internal const int StateActionTag = 1;
-        internal const int EffectActionTag = 2;
-        internal const int StateTransitionTag = 3;
-        internal const int EffectTransitionTag = 4;
-        internal const int StateAsyncOperationTag = 5;
-        internal const int EffectAsyncOperationTag = 6;
-
-        public static Cmd<TState> Run<TState>(Action<TState> action)
-            where TState : notnull
-        {
-            return new Cmd<TState>(StateActionTag, action);
-        }
-
-        public static Cmd<TState, TEffect> Run<TState, TEffect>(StateAction<TState, TEffect> action)
-            where TState : notnull
-            where TEffect : notnull
-        {
-            return new Cmd<TState, TEffect>(EffectActionTag, action);
-        }
+        internal const int StateTransitionTag = 1;
+        internal const int EffectTransitionTag = 2;
+        internal const int StateAsyncOperationTag = 3;
+        internal const int EffectAsyncOperationTag = 4;
 
         public static Cmd<TState> Apply<TState>(Transition<TState> transition)
             where TState : notnull

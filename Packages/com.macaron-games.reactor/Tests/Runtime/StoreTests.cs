@@ -45,7 +45,7 @@ namespace Macaron.Reactor.Tests
             var handlerFailure = new ApplicationException("Store exception handler failed.");
             using var store = new Store<int, int>(
                 update: (state, intent) => intent == 1
-                    ? TransitionResult<int>.ThenAsync((_, _) => completion.Task)
+                    ? TransitionResult<int>.Then((_, _) => completion.Task)
                     : TransitionResult<int>.Commit(state + intent),
                 initialState: 0,
                 scheduleAsyncCompletion: _ => throw schedulingFailure,
@@ -118,9 +118,75 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
+        public void Dispatch_WhenFollowUpReturnsNone_EmitsEffectsInOrderWithoutCommitting()
+        {
+            using var store = new Store<int, int, string>(
+                update: static (_, _, effects) =>
+                {
+                    effects.Enqueue("update");
+
+                    return Then(static (state, pending) =>
+                    {
+                        pending.Enqueue($"saved {state}");
+                        return None;
+                    });
+                },
+                initialState: 7
+            );
+            var committedStates = new List<int>();
+            var emittedEffects = new List<string>();
+
+            store.StateCommitted += committedStates.Add;
+            store.EffectEmitted += emittedEffects.Add;
+
+            store.Dispatch(1);
+
+            Assert.That(committedStates, Is.Empty);
+            Assert.That(emittedEffects, Is.EqualTo(new[] { "update", "saved 7" }));
+        }
+
+        [Test]
+        public void Dispatch_WhenTwoParameterThenLambdaReturnsCommit_AppliesTransitionResult()
+        {
+            using var store = new Store<int, int, string>(
+                update: static (_, _) => Then(static (state, _) => Commit(state + 1)),
+                initialState: 7
+            );
+
+            store.Dispatch(1);
+
+            Assert.That(store.CurrentState, Is.EqualTo(8));
+        }
+
+        [Test]
+        public void Dispatch_WhenThenOperationReturnsEffectlessCommand_RunsItAfterCompletion()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            using var store = new Store<int, int, string>(
+                update: (_, _) => Then((_, _) => completion.Task),
+                initialState: 7
+            );
+            var committedStates = new List<int>();
+
+            store.StateCommitted += committedStates.Add;
+
+            store.Dispatch(1);
+
+            Assert.That(committedStates, Is.Empty);
+
+            completion.TrySetResult(Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 1)));
+
+            Assert.That(committedStates, Is.EqualTo(new[] { 8 }));
+        }
+
+        [Test]
         public void Dispatch_WhenUpdateAndFollowUpEnqueueEffects_PublishesEachInOrderAfterCommit()
         {
-            StateAction<int, string> reportTotal = static (state, effects) => effects.Enqueue($"total {state}");
+            Transition<int, string> reportTotal = static (state, effects) =>
+            {
+                effects.Enqueue($"total {state}");
+                return None;
+            };
             Cmd<int, string> followUp = reportTotal;
             Update<int, int, string> update = (state, amount, effects) =>
             {
@@ -318,10 +384,11 @@ namespace Macaron.Reactor.Tests
                     var nextState = state + intent;
                     if (intent == intentWithFollowUp)
                     {
-                        return Commit(
-                            nextState,
-                            then: static (current, effects) => effects.Enqueue($"effect {current}")
-                        );
+                        return Commit(nextState, then: static (current, effects) =>
+                        {
+                            effects.Enqueue($"effect {current}");
+                            return None;
+                        });
                     }
 
                     return Commit(nextState);
@@ -395,12 +462,16 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void PendingOperation_WhenCompletingWithStateAction_EmitsEffectWithStateAtExecution()
+        public void PendingOperation_WhenCompletingWithEffectOnlyTransition_EmitsEffectWithStateAtExecution()
         {
             const int intentWithOperation = 1;
             var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
-            var followUp = Cmd.Run<int, string>(static (state, effects) => effects.Enqueue($"saved {state}"));
+            var followUp = Cmd.Apply<int, string>(static (state, effects) =>
+            {
+                effects.Enqueue($"saved {state}");
+                return None;
+            });
             using var store = new Store<int, int, string>(
                 update: (state, intent) =>
                 {

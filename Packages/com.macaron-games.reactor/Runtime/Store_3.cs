@@ -264,8 +264,6 @@ namespace Macaron.Reactor
 
                             result = cmd.Tag switch
                             {
-                                Cmd.StateActionTag => InvokeAction(cmd, currentState),
-                                Cmd.EffectActionTag => InvokeStateAction(cmd, currentState, effects),
                                 Cmd.StateTransitionTag => InvokeStateTransition(cmd, currentState),
                                 Cmd.EffectTransitionTag => InvokeEffectTransition(cmd, currentState, effects),
                                 _ => throw new InvalidOperationException(
@@ -341,28 +339,6 @@ namespace Macaron.Reactor
             {
                 ExceptionDispatchInfo.Capture(dispatchFailure).Throw();
             }
-        }
-
-        private TransitionResult<TState, TEffect> InvokeAction(Cmd<TState, TEffect> cmd, TState state)
-        {
-            var action = cmd.Get<Action<TState>>();
-
-            action(state);
-
-            return TransitionResult<TState, TEffect>.None;
-        }
-
-        private TransitionResult<TState, TEffect> InvokeStateAction(
-            Cmd<TState, TEffect> cmd,
-            TState state,
-            Effects<TEffect> effects
-        )
-        {
-            var action = cmd.Get<StateAction<TState, TEffect>>();
-
-            action(state, effects);
-
-            return TransitionResult<TState, TEffect>.None;
         }
 
         private TransitionResult<TState, TEffect> InvokeStateTransition(Cmd<TState, TEffect> cmd, TState state)
