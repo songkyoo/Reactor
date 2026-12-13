@@ -34,7 +34,7 @@
       "depth": 0,
       "source": "embedded",
       "dependencies": {
-        "com.macaron-games.reactor": "1.1.0"
+        "com.macaron-games.reactor": "1.2.0"
       }
     },
     "com.unity.ai.navigation": {
@@ -137,7 +137,7 @@
       "url": "https://packages.unity.com"
     },
     "com.unity.pipeline": {
-      "version": "1.0.1",
+      "version": "1.1.0",
       "depth": 0,
       "source": "registry",
       "dependencies": {
