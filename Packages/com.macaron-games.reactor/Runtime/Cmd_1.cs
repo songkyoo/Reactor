@@ -1,7 +1,8 @@
+// ReSharper disable Unity.BurstLoadingManagedType
+
 #nullable enable
 
 using System;
-using Unity.Burst;
 
 namespace Macaron.Reactor
 {
@@ -57,14 +58,12 @@ namespace Macaron.Reactor
 
         #region Overrides
         /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Cmd`1.Equals(System.Object)']/*" />
-        [BurstDiscard]
         public override bool Equals(object? obj)
         {
             return obj is Cmd<TState> other && Equals(other);
         }
 
         /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Cmd`1.GetHashCode']/*" />
-        [BurstDiscard]
         public override int GetHashCode()
         {
             return _fn != null ? _fn.GetHashCode() : 0;
@@ -73,7 +72,6 @@ namespace Macaron.Reactor
 
         #region IEquatable<Cmd<TState>> Interface
         /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='M:Macaron.Reactor.Cmd`1.Equals(Macaron.Reactor.Cmd{`0})']/*" />
-        [BurstDiscard]
         public bool Equals(Cmd<TState> other)
         {
             return Equals(_fn, other._fn);
