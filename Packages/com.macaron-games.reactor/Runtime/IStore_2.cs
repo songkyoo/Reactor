@@ -9,6 +9,9 @@ namespace Macaron.Reactor
         where TState : notnull
         where TIntent : notnull
     {
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.IStore`2.IsFaulted']/*" />
+        bool IsFaulted { get; }
+
         /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.IStore`2.CurrentState']/*" />
         TState CurrentState { get; }
 

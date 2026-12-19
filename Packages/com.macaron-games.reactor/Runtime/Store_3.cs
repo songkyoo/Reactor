@@ -6,11 +6,12 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
-using UnityEngine;
 
 #if REACTOR_UNITASK
 using Cysharp.Threading.Tasks;
-#elif !REACTOR_AWAITABLE
+#elif REACTOR_AWAITABLE
+using UnityEngine;
+#else
 using System.Threading.Tasks;
 #endif
 
@@ -23,13 +24,21 @@ namespace Macaron.Reactor
         where TEffect : notnull
     {
 
+        private enum StoreStatus
+        {
+            Active,
+            Faulted,
+            Disposing,
+            Disposed
+        }
+
         #region Static
         private static InvalidOperationException WrapUnhandledCancellation(
             OperationCanceledException operationCanceledException
         )
         {
             return new InvalidOperationException(
-                message: "An asynchronous command was canceled while the store was still active.",
+                message: "An asynchronous command was canceled before the store requested cancellation.",
                 innerException: operationCanceledException
             );
         }
@@ -47,9 +56,8 @@ namespace Macaron.Reactor
         private bool _isDispatching;
         private int _stateSubscriptionDepth;
 
-        private bool _isFaulted;
-        private bool _isDisposing;
-        private bool _isDisposed;
+        // 다른 스레드에서도 비동기 실패를 기록한다. 큐와 상태 값은 소유 스레드에서만 변경한다.
+        private int _status;
 
         private TState _state;
         private readonly Queue<DispatchItem> _pendingItems;
@@ -57,6 +65,15 @@ namespace Macaron.Reactor
         #endregion
 
         #region Properties
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.Store`3.CanDispose']/*" />
+        public bool CanDispose =>
+            IsOwnerThread && !_isDispatching &&
+            Status is StoreStatus.Active or StoreStatus.Faulted;
+
+        private StoreStatus Status => (StoreStatus)Volatile.Read(ref _status);
+
+        private bool IsOwnerThread => Environment.CurrentManagedThreadId == _ownerThreadId;
+
         private bool IsDispatchBlocked => _isDispatching || _stateSubscriptionDepth != 0;
         #endregion
 
@@ -117,6 +134,9 @@ namespace Macaron.Reactor
         #endregion
 
         #region IStore<TState, TIntent, TEffect> Interface
+        /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.Store`3.IsFaulted']/*" />
+        public bool IsFaulted => Status is StoreStatus.Faulted;
+
         /// <include file="../Documentation~/Macaron.Reactor.xml" path="doc/members/member[@name='P:Macaron.Reactor.Store`3.CurrentState']/*" />
         public TState CurrentState => _state;
 
@@ -130,7 +150,18 @@ namespace Macaron.Reactor
         public void Dispatch(TIntent intent)
         {
             EnsureOwnerThread(nameof(Dispatch));
-            ThrowIfDisposed();
+
+            var status = Status;
+
+            if (status is StoreStatus.Disposing or StoreStatus.Disposed)
+            {
+                throw new ObjectDisposedException(nameof(Store<TState, TIntent, TEffect>));
+            }
+
+            if (status is StoreStatus.Faulted)
+            {
+                throw new InvalidOperationException("The store cannot process a dispatch after a failure.");
+            }
 
             _pendingItems.Enqueue(intent);
             DrainDispatchQueue();
@@ -148,13 +179,15 @@ namespace Macaron.Reactor
                 throw new InvalidOperationException("The store cannot be disposed while it is processing a dispatch.");
             }
 
-            if (IsDisposingOrDisposed())
+            if (Status is StoreStatus.Disposing or StoreStatus.Disposed)
             {
                 return;
             }
 
-            _isDisposing = true;
+            // 폐기는 소유 스레드만 시작한다. 검사 직후 다른 스레드가 실패를 기록해도 폐기할 수 있다.
+            Interlocked.Exchange(ref _status, (int)StoreStatus.Disposing);
             _pendingItems.Clear();
+            _pendingEffects.Clear();
 
             Exception? cancellationFailure = null;
             Exception? disposalNotificationFailure = null;
@@ -171,8 +204,7 @@ namespace Macaron.Reactor
             {
                 _cancellationTokenSource.Dispose();
 
-                _isDisposing = false;
-                _isDisposed = true;
+                Volatile.Write(ref _status, (int)StoreStatus.Disposed);
 
                 StateCommitted = null;
                 EffectEmitted = null;
@@ -219,7 +251,7 @@ namespace Macaron.Reactor
         {
             _stateSubscriptionDepth--;
 
-            if (!IsDisposingOrDisposed() && (_pendingItems.Count != 0 || _isFaulted))
+            if (_pendingItems.Count != 0)
             {
                 DrainDispatchQueue();
             }
@@ -227,9 +259,7 @@ namespace Macaron.Reactor
 
         private void DispatchCore(Cmd<TState, TEffect> cmd)
         {
-            ThrowIfDisposed();
-
-            if (cmd.IsNone)
+            if (cmd.IsNone || Status is not StoreStatus.Active)
             {
                 return;
             }
@@ -245,13 +275,11 @@ namespace Macaron.Reactor
                 return;
             }
 
-            Exception? dispatchFailure = null;
-
             _isDispatching = true;
 
             try
             {
-                while (!_isFaulted && _pendingItems.TryDequeue(out var item))
+                while (Status is StoreStatus.Active && _pendingItems.TryDequeue(out var item))
                 {
                     var currentState = _state;
 
@@ -280,11 +308,22 @@ namespace Macaron.Reactor
                             };
                         }
 
+                        if (IsFaulted)
+                        {
+                            break;
+                        }
+
+                        // 커밋을 시작했다면 해당 상태의 알림까지 마친다.
                         if (result.TryGetNextState(out var nextState))
                         {
                             _state = nextState;
 
                             StateCommitted?.Invoke(_state);
+
+                            if (IsFaulted)
+                            {
+                                break;
+                            }
                         }
 
                         if (result.NextCommand is { IsNone: false } nextCmd)
@@ -292,7 +331,7 @@ namespace Macaron.Reactor
                             _pendingItems.Enqueue(nextCmd);
                         }
 
-                        while (_pendingEffects.TryDequeue(out var effect))
+                        while (!IsFaulted && _pendingEffects.TryDequeue(out var effect))
                         {
                             EffectEmitted?.Invoke(effect);
                         }
@@ -323,29 +362,21 @@ namespace Macaron.Reactor
                     }
                 }
             }
-            catch (Exception exception)
+            catch
             {
-                _isFaulted = true;
-                dispatchFailure = exception;
+                MarkFaulted();
+
+                throw;
             }
             finally
             {
                 _isDispatching = false;
-            }
 
-            if (!_isFaulted)
-            {
-                return;
-            }
-
-            _pendingItems.Clear();
-            _pendingEffects.Clear();
-
-            CleanUpFaultedStore();
-
-            if (dispatchFailure is not null)
-            {
-                ExceptionDispatchInfo.Capture(dispatchFailure).Throw();
+                if (IsFaulted)
+                {
+                    _pendingItems.Clear();
+                    _pendingEffects.Clear();
+                }
             }
         }
 
@@ -488,15 +519,22 @@ namespace Macaron.Reactor
 
         private void ResumeAsyncOperation(Cmd<TState, TEffect> nextCmd, Exception? operationFailure)
         {
-            if (operationFailure is OperationCanceledException operationCanceledException)
+            if (operationFailure is not null)
             {
-                // 작업은 연결된 토큰을 사용할 수 있으므로 예외에 담긴 토큰 대신 Store의 취소 여부를 확인한다.
-                if (_cancellationToken.IsCancellationRequested)
+                // 폐기와 실패 중 먼저 기록된 쪽이 통보 여부를 결정한다. Store가 이미 실패 상태여도 추가 예외를 전달한다.
+                if (MarkFaulted() is StoreStatus.Disposing or StoreStatus.Disposed)
                 {
                     return;
                 }
 
-                operationFailure = WrapUnhandledCancellation(operationCanceledException);
+                if (operationFailure is OperationCanceledException cancellation)
+                {
+                    operationFailure = WrapUnhandledCancellation(cancellation);
+                }
+            }
+            else if (nextCmd.IsNone || Status is not StoreStatus.Active)
+            {
+                return;
             }
 
             if (_scheduleAsyncCompletion is { } schedule)
@@ -526,6 +564,12 @@ namespace Macaron.Reactor
                         return;
                     }
 
+                    if (completionWasPending)
+                    {
+                        // 완료 콜백이 먼저 시작됐다면 후속 명령의 처리 결과를 유지한다.
+                        MarkFaulted();
+                    }
+
                     ReportUnhandledException(schedulingFailure);
                 }
 
@@ -550,21 +594,23 @@ namespace Macaron.Reactor
 
         private void CompleteAsyncOperation(Cmd<TState, TEffect> nextCmd, Exception? operationFailure)
         {
+            if (operationFailure is not null)
+            {
+                // 통보를 예약한 뒤 폐기되더라도 이미 관측한 실패는 전달한다.
+                ReportUnhandledException(operationFailure);
+
+                return;
+            }
+
+            if (Status is not StoreStatus.Active)
+            {
+                return;
+            }
+
             try
             {
-                EnsureOwnerThread("Async command completion", operationFailure);
-
-                if (IsDisposingOrDisposed())
-                {
-                    return;
-                }
-
-                if (operationFailure is null)
-                {
-                    DispatchCore(nextCmd);
-
-                    return;
-                }
+                EnsureOwnerThread("Async command completion");
+                DispatchCore(nextCmd);
             }
             catch (OperationCanceledException exception)
             {
@@ -573,65 +619,33 @@ namespace Macaron.Reactor
                     message: "Dispatch failed with a cancellation exception while processing an asynchronous command result.",
                     innerException: exception
                 ));
-
-                return;
             }
             catch (Exception exception)
             {
+                MarkFaulted();
                 ReportUnhandledException(exception);
-
-                return;
             }
-
-            _isFaulted = true;
-
-            // 디스패치나 첫 상태 전달이 진행 중이면 큐 처리를 마칠 때 Store를 정리한다.
-            if (!IsDispatchBlocked)
-            {
-                CleanUpFaultedStore();
-            }
-
-            ReportUnhandledException(operationFailure);
         }
 
-        private void EnsureOwnerThread(string operation, Exception? operationFailure = null)
+        private StoreStatus MarkFaulted()
+        {
+            return (StoreStatus)Interlocked.CompareExchange(
+                ref _status,
+                (int)StoreStatus.Faulted,
+                (int)StoreStatus.Active
+            );
+        }
+
+        private void EnsureOwnerThread(string operation)
         {
             var currentThreadId = Environment.CurrentManagedThreadId;
 
             if (currentThreadId != _ownerThreadId)
             {
                 throw new InvalidOperationException(
-                    message: $"{operation} must run on the thread that created the store. " +
-                    $"The expected thread ID is {_ownerThreadId}, and the current thread ID is {currentThreadId}.",
-                    innerException: operationFailure
+                    $"{operation} must run on the thread that created the store. " +
+                    $"The expected thread ID is {_ownerThreadId}, and the current thread ID is {currentThreadId}."
                 );
-            }
-        }
-
-        private bool IsDisposingOrDisposed()
-        {
-            return _isDisposing || _isDisposed;
-        }
-
-        private void ThrowIfDisposed()
-        {
-            if (IsDisposingOrDisposed())
-            {
-                throw new ObjectDisposedException(nameof(Store<TState, TIntent, TEffect>));
-            }
-        }
-
-        private void CleanUpFaultedStore()
-        {
-            Debug.Assert(_isFaulted, "Fault cleanup requires a faulted store.");
-
-            try
-            {
-                Dispose();
-            }
-            catch (Exception cleanupException)
-            {
-                ReportUnhandledException(cleanupException);
             }
         }
 

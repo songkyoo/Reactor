@@ -7,6 +7,9 @@ namespace Macaron.Reactor
         where TState : notnull
         where TIntent : notnull
     {
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.IObservableStore`2.IsFaulted']/*" />
+        bool IsFaulted { get; }
+
         /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.IObservableStore`2.State']/*" />
         ObservableProperty<TState> State { get; }
 

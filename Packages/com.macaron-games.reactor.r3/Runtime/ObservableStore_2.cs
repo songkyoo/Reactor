@@ -37,7 +37,15 @@ namespace Macaron.Reactor
         }
         #endregion
 
+        #region Properties
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.ObservableStore`2.CanDispose']/*" />
+        public bool CanDispose => _store.CanDispose;
+        #endregion
+
         #region IObservableStore<TState, TIntent> Interface
+        /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.ObservableStore`2.IsFaulted']/*" />
+        public bool IsFaulted => _store.IsFaulted;
+
         /// <include file="../Documentation~/Macaron.Reactor.R3.xml" path="doc/members/member[@name='P:Macaron.Reactor.ObservableStore`2.State']/*" />
         public ObservableProperty<TState> State => _store.State;
 

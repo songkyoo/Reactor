@@ -6,10 +6,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using NUnit.Framework;
-using UnityEngine;
 using UnityEngine.TestTools;
 
 using static Macaron.Reactor.TransitionResult<int, string>;
@@ -38,7 +36,7 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void SchedulingFailure_WhenLocalHandlerThrows_ReportsBothFailuresAndLeavesStoreUsable()
+        public void SchedulingFailure_WhenLocalHandlerThrows_ReportsBothFailuresAndFaultsStore()
         {
             var completion = new OperationCompletionSource<Cmd<int>>();
             var schedulingFailure = new InvalidOperationException("Scheduling failed.");
@@ -54,9 +52,11 @@ namespace Macaron.Reactor.Tests
 
             store.Dispatch(1);
 
-            var reported = CaptureGlobalReports(() => completion.TrySetResult(Cmd<int>.None));
+            var followUp = Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1));
+            var reported = CaptureGlobalReports(() => completion.TrySetResult(followUp));
 
-            store.Dispatch(2);
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
 
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<AggregateException>());
@@ -67,7 +67,7 @@ namespace Macaron.Reactor.Tests
                 combinedFailure.InnerExceptions,
                 Is.EqualTo(new Exception[] { schedulingFailure, handlerFailure })
             );
-            Assert.That(store.CurrentState, Is.EqualTo(2));
+            Assert.That(store.CurrentState, Is.Zero);
         }
 
         [TestCase(false, TestName = "Dispatch_WithoutEffectsParameter_CommitsEachUpdateInOrder")]
@@ -498,7 +498,7 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void PendingOperation_WhenFollowUpFails_ReportsOriginalExceptionAndDisposesStore()
+        public void PendingOperation_WhenFollowUpFails_ReportsOriginalExceptionAndFaultsStore()
         {
             var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
@@ -514,12 +514,13 @@ namespace Macaron.Reactor.Tests
             var reported = CaptureGlobalReports(() => completionSource.TrySetResult(followUp));
 
             Assert.That(reported, Is.EqualTo(new[] { failure }));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void PendingOperation_WhenFollowUpThrowsCancellation_ReportsDispatchFailureAndDisposesStore(
+        public void PendingOperation_WhenFollowUpThrowsCancellation_ReportsDispatchFailureAndFaultsStore(
             bool withScheduler
         )
         {
@@ -551,7 +552,8 @@ namespace Macaron.Reactor.Tests
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
             Assert.That(reported[0].InnerException, Is.SameAs(cancellation));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
@@ -600,12 +602,13 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(thrown, Is.SameAs(failure));
             Assert.That(scheduled, Is.Empty);
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void Dispatch_WhenAsyncOperationIsAlreadyCanceled_ThrowsAndDisposesStore(bool withEffectType)
+        public void Dispatch_WhenAsyncOperationIsAlreadyCanceled_ThrowsAndFaultsStore(bool withEffectType)
         {
             var cancellationToken = new CancellationToken(canceled: true);
             var operation = withEffectType
@@ -628,12 +631,13 @@ namespace Macaron.Reactor.Tests
             Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
             Assert.That(scheduled, Is.Empty);
             Assert.That(store.CurrentState, Is.EqualTo(1));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void Dispatch_WhenOperationThrowsCancellationBeforeReturningTask_WrapsItAndDisposesStore(
+        public void Dispatch_WhenOperationThrowsCancellationBeforeReturningTask_WrapsItAndFaultsStore(
             bool withEffectType
         )
         {
@@ -650,12 +654,13 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(thrown!.InnerException, Is.SameAs(cancellation));
             Assert.That(store.CurrentState, Is.EqualTo(1));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void PendingOperation_WhenCanceledExternally_ReportsFailureAndDisposesStore(bool withEffectType)
+        public void PendingOperation_WhenCanceledExternally_ReportsFailureAndFaultsStore(bool withEffectType)
         {
             var stateOnlyCompletion = new OperationCompletionSource<Cmd<int>>();
             var effectfulCompletion = new OperationCompletionSource<Cmd<int, string>>();
@@ -683,11 +688,12 @@ namespace Macaron.Reactor.Tests
             var cancellation = (OperationCanceledException)reported[0].InnerException!;
             Assert.That(cancellation.CancellationToken, Is.EqualTo(cancellationToken));
             Assert.That(store.CurrentState, Is.EqualTo(1));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [Test]
-        public void PendingOperation_WhenCanceledWithScheduler_ReportsFailureOnScheduledCompletion()
+        public void PendingOperation_WhenCanceledWithScheduler_FaultsBeforeReportingCancellation()
         {
             var completion = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completion.Task);
@@ -700,9 +706,10 @@ namespace Macaron.Reactor.Tests
 
             store.Dispatch(1);
             completion.TrySetCanceled();
-            store.Dispatch(2);
 
-            Assert.That(store.CurrentState, Is.EqualTo(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+            Assert.That(store.CurrentState, Is.Zero);
             Assert.That(scheduled, Has.Count.EqualTo(1));
 
             var reported = CaptureGlobalReports(scheduled.Dequeue());
@@ -710,7 +717,8 @@ namespace Macaron.Reactor.Tests
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
             Assert.That(reported[0].InnerException, Is.InstanceOf<OperationCanceledException>());
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(3));
         }
 
         [Test]
@@ -744,7 +752,7 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenPendingOperationFaultsDuringNotification_StopsQueueAndDisposesStore()
+        public void Dispatch_WhenPendingOperationFaultsDuringNotification_StopsQueueAndFaultsStore()
         {
             var completionSource = new OperationCompletionSource<Cmd<int, string>>();
             var operation = Cmd.Defer<int, string>((_, _) => completionSource.Task);
@@ -771,284 +779,291 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(reported, Is.EqualTo(new[] { failure }));
             Assert.That(queuedCommandRan, Is.False);
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(3));
         }
 
         [Test]
-        public void Dispatch_WhenTransitionAndCancellationCallbackFail_ThrowsTransitionException()
+        public void Dispatch_WhenTransitionFails_LeavesCancellationAndCleanupFailureForDispose()
         {
             var transitionFailure = new InvalidOperationException("Transition failed.");
             var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            CancellationToken storeCancellation = default;
-            var operation = Cmd.Defer<int>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
-            });
-            using var store = new Store<int, int, string>(
-                update: (state, intent, _) => intent == 1
-                    ? Commit(state, then: operation)
-                    : throw transitionFailure,
-                initialState: 0
-            );
-
-            store.Dispatch(1);
-
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
-
-            LogAssert.Expect(LogType.Exception, new Regex(@"Cancellation callback failed\."));
-
-            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
-
-            Assert.That(thrown, Is.SameAs(transitionFailure));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
-        }
-
-        [Test]
-        public void Dispatch_WithHandler_ReportsCleanupFailureAndThrowsTransitionException()
-        {
-            var transitionFailure = new InvalidOperationException("Transition failed.");
-            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var reportedFailures = new List<Exception>();
-            CancellationToken storeCancellation = default;
-            var operation = Cmd.Defer<int>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
-            });
-            using var store = new Store<int, int, string>(
-                update: (state, intent, _) => intent == 1
-                    ? Commit(state, then: operation)
-                    : throw transitionFailure,
-                initialState: 0,
-                reportUnhandledException: reportedFailures.Add
-            );
-
-            store.Dispatch(1);
-
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
-
-            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
-
-            Assert.That(thrown, Is.SameAs(transitionFailure));
-            Assert.That(reportedFailures, Has.Count.EqualTo(1));
-            Assert.That(reportedFailures[0], Is.TypeOf<AggregateException>());
-
-            var cleanupFailure = (AggregateException)reportedFailures[0];
-
-            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
-            LogAssert.NoUnexpectedReceived();
-        }
-
-        [Test]
-        public void Dispatch_WhenCleanupReportingFails_PreservesTransitionExceptionAndReportsBothFailuresGlobally()
-        {
-            var transitionFailure = new InvalidOperationException("Transition failed.");
-            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var handlerFailure = new ApplicationException("Store exception handler failed.");
-            Exception? reportedCleanup = null;
-            var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Defer<int>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
-            });
-            using var store = new Store<int, int, string>(
-                update: (state, intent) => intent == 1
-                    ? Commit(state, then: operation)
-                    : throw transitionFailure,
-                initialState: 0,
-                reportUnhandledException: exception =>
-                {
-                    reportedCleanup = exception;
-
-                    throw handlerFailure;
-                }
-            );
-
-            store.Dispatch(1);
-
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
-
-            var reported = CaptureGlobalReports(() =>
-            {
-                var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
-
-                Assert.That(thrown, Is.SameAs(transitionFailure));
-            });
-
-            Assert.That(reportedCleanup, Is.TypeOf<AggregateException>());
-
-            var cleanupFailure = (AggregateException)reportedCleanup!;
-
-            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
-            Assert.That(reported, Has.Count.EqualTo(1));
-            Assert.That(reported[0], Is.TypeOf<AggregateException>());
-
-            var combinedFailure = (AggregateException)reported[0];
-
-            Assert.That(
-                combinedFailure.InnerExceptions,
-                Is.EqualTo(new Exception[] { cleanupFailure, handlerFailure })
-            );
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
-        }
-
-        [Test]
-        public void PendingOperation_WhenOperationAndCancellationCallbackFail_ReportsBothToStoreHandler()
-        {
-            var operationFailure = new InvalidOperationException("Pending operation failed.");
-            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
-            var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return completionSource.Task;
-            });
             var reported = new List<Exception>();
+            CancellationToken token = default;
+            var operation = Cmd.Defer<int>((_, cancellationToken) =>
+            {
+                token = cancellationToken;
+
+                return OperationCompletionSource<Cmd<int>>.FromResult(Cmd<int>.None).Task;
+            });
             using var store = new Store<int, int, string>(
-                update: (state, _, _) => Commit(state, then: operation),
+                update: (state, intent, _) => intent == 1
+                    ? Commit(state, then: operation)
+                    : throw transitionFailure,
                 initialState: 0,
                 reportUnhandledException: reported.Add
             );
 
             store.Dispatch(1);
 
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
+            bool? canDisposeDuringCancellation = null;
+            using var registration = token.Register(() =>
+            {
+                canDisposeDuringCancellation = store.CanDispose;
 
-            var globalReports = CaptureGlobalReports(() => completionSource.TrySetException(operationFailure));
+                throw cancellationFailure;
+            });
 
-            Assert.That(globalReports, Is.Empty);
-            Assert.That(reported, Has.Count.EqualTo(2));
-            Assert.That(reported[0], Is.TypeOf<AggregateException>());
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
 
-            var cleanupFailure = (AggregateException)reported[0];
+            Assert.That(thrown, Is.SameAs(transitionFailure));
+            Assert.That(token.IsCancellationRequested, Is.False);
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.CanDispose, Is.True);
 
-            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
-            Assert.That(reported[1], Is.SameAs(operationFailure));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+            var cleanup = Assert.Throws<AggregateException>(store.Dispose);
+
+            Assert.That(cleanup!.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
+            Assert.That(token.IsCancellationRequested, Is.True);
+            Assert.That(canDisposeDuringCancellation, Is.False);
+            Assert.That(store.CanDispose, Is.False);
+            Assert.That(store.IsFaulted, Is.False);
+            Assert.That(reported, Is.Empty);
+            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
         }
 
         [Test]
-        public void PendingOperation_WhenHandlerAlwaysThrows_ReportsEachFailureWithItsHandlerException()
+        public void Dispatch_WhenPendingOperationFailsDuringUpdate_DiscardsResultAndEffects()
         {
-            var operationFailure = new InvalidOperationException("Pending operation failed.");
-            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var handlerFailure = new ApplicationException("Store exception handler failed.");
-            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
-            var localReports = new List<Exception>();
-            var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return completionSource.Task;
-            });
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var failure = new ApplicationException("Pending operation failed.");
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var reported = new List<Exception>();
+            var states = new List<int>();
+            var emitted = new List<string>();
             using var store = new Store<int, int, string>(
-                update: (state, _) => Commit(state, then: operation),
-                initialState: 0,
-                reportUnhandledException: exception =>
+                update: (_, intent, effects) =>
                 {
-                    localReports.Add(exception);
+                    if (intent == 1)
+                    {
+                        return Then(operation);
+                    }
+
+                    effects.Enqueue("pending");
+                    completion.TrySetException(failure);
+
+                    return Commit(intent);
+                },
+                initialState: 0,
+                reportUnhandledException: reported.Add
+            );
+            store.StateCommitted += states.Add;
+            store.EffectEmitted += emitted.Add;
+
+            store.Dispatch(1);
+            store.Dispatch(2);
+
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.CurrentState, Is.Zero);
+            Assert.That(states, Is.Empty);
+            Assert.That(emitted, Is.Empty);
+            Assert.That(reported, Is.EqualTo(new[] { failure }));
+        }
+
+        [Test]
+        public void StateCommitted_WhenPendingOperationFails_FinishesNotificationAndSkipsEffects()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var failure = new ApplicationException("Pending operation failed.");
+            var reported = new List<Exception>();
+            var states = new List<int>();
+            var emitted = new List<string>();
+            using var store = new Store<int, int, string>(
+                update: (_, intent, effects) =>
+                {
+                    effects.Enqueue("pending");
+
+                    return Commit(intent, then: operation);
+                },
+                initialState: 0,
+                reportUnhandledException: reported.Add
+            );
+
+            store.Dispatch(1);
+            store.StateCommitted += _ => completion.TrySetException(failure);
+            store.StateCommitted += states.Add;
+            store.EffectEmitted += emitted.Add;
+
+            store.Dispatch(2);
+
+            Assert.That(reported, Is.EqualTo(new[] { failure }));
+            Assert.That(store.CurrentState, Is.EqualTo(2));
+            Assert.That(states, Is.EqualTo(new[] { 2 }));
+            Assert.That(emitted, Is.Empty);
+        }
+
+        [Test]
+        public void EffectEmitted_WhenPendingOperationFails_FinishesOnlyCurrentEffect()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var failure = new ApplicationException("Pending operation failed.");
+            var reported = new List<Exception>();
+            var emitted = new List<string>();
+            using var store = new Store<int, int, string>(
+                update: (_, intent, effects) =>
+                {
+                    if (intent == 1)
+                    {
+                        return Then(operation);
+                    }
+
+                    effects.Enqueue("first");
+                    effects.Enqueue("second");
+
+                    return default;
+                },
+                initialState: 0,
+                reportUnhandledException: reported.Add
+            );
+            store.EffectEmitted += _ => completion.TrySetException(failure);
+            store.EffectEmitted += emitted.Add;
+
+            store.Dispatch(1);
+            store.Dispatch(2);
+
+            Assert.That(reported, Is.EqualTo(new[] { failure }));
+            Assert.That(emitted, Is.EqualTo(new[] { "first" }));
+        }
+
+        [Test]
+        public void Dispatch_WhenPendingOperationAndSubscriberFail_PropagatesEachFailureOnce()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var operationFailure = new ApplicationException("Pending operation failed.");
+            var subscriberFailure = new InvalidOperationException("Subscriber failed.");
+            var reported = new List<Exception>();
+            using var store = new Store<int, int, string>(
+                update: (_, intent) => intent == 1 ? Then(operation) : Commit(intent),
+                initialState: 0,
+                reportUnhandledException: reported.Add
+            );
+            store.StateCommitted += _ =>
+            {
+                completion.TrySetException(operationFailure);
+
+                throw subscriberFailure;
+            };
+
+            store.Dispatch(1);
+            var thrown = Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+
+            Assert.That(thrown, Is.SameAs(subscriberFailure));
+            Assert.That(reported, Is.EqualTo(new[] { operationFailure }));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.CanDispose, Is.True);
+            Assert.That(store.CurrentState, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Dispatch_WhenHandlerThrowsDuringNotification_ReportsBothFailuresAndDefersDisposalToOwner()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+            var operationFailure = new ApplicationException("Pending operation failed.");
+            var handlerFailure = new ApplicationException("Handler failed.");
+            var disposalChecks = new List<bool>();
+            Store<int, int>? owner = null;
+            using var store = new Store<int, int>(
+                update: (_, intent) => intent == 1
+                    ? TransitionResult<int>.Then(operation)
+                    : TransitionResult<int>.Commit(intent),
+                initialState: 0,
+                reportUnhandledException: _ =>
+                {
+                    disposalChecks.Add(owner!.CanDispose);
 
                     throw handlerFailure;
                 }
             );
+            owner = store;
+            store.StateCommitted += _ => completion.TrySetException(operationFailure);
 
+            Assert.That(store.CanDispose, Is.True);
             store.Dispatch(1);
-
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
-
-            var reported = CaptureGlobalReports(() => completionSource.TrySetException(operationFailure));
-
-            Assert.That(localReports, Has.Count.EqualTo(2));
-            Assert.That(localReports[0], Is.TypeOf<AggregateException>());
-            Assert.That(localReports[1], Is.SameAs(operationFailure));
-
-            var cleanupFailure = (AggregateException)localReports[0];
-
-            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
-            Assert.That(reported, Has.Count.EqualTo(2));
-            Assert.That(reported, Has.All.TypeOf<AggregateException>());
-
-            var cleanupReport = (AggregateException)reported[0];
-            var operationReport = (AggregateException)reported[1];
-
-            Assert.That(
-                cleanupReport.InnerExceptions,
-                Is.EqualTo(new Exception[] { cleanupFailure, handlerFailure })
-            );
-            Assert.That(
-                operationReport.InnerExceptions,
-                Is.EqualTo(new Exception[] { operationFailure, handlerFailure })
-            );
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
-        }
-
-        [Test]
-        public void Dispatch_WhenHandlerThrowsDuringAsyncFailure_ReportsOperationBeforeDeferredCleanup()
-        {
-            var operationFailure = new InvalidOperationException("Pending operation failed.");
-            var cancellationFailure = new ApplicationException("Cancellation callback failed.");
-            var handlerFailure = new ApplicationException("Store exception handler failed.");
-            var completionSource = new OperationCompletionSource<Cmd<int, string>>();
-            var localReports = new List<Exception>();
-            var storeCancellation = CancellationToken.None;
-            var operation = Cmd.Defer<int, string>((_, cancellationToken) =>
-            {
-                storeCancellation = cancellationToken;
-
-                return completionSource.Task;
-            });
-            using var store = new Store<int, int, string>(
-                update: (_, intent) => Commit(
-                    intent,
-                    then: intent == 1 ? operation : Cmd<int, string>.None
-                ),
-                initialState: 0,
-                reportUnhandledException: exception =>
-                {
-                    localReports.Add(exception);
-
-                    throw handlerFailure;
-                }
-            );
-
-            store.Dispatch(1);
-
-            using var registration = storeCancellation.Register(() => throw cancellationFailure);
-
-            store.StateCommitted += _ => completionSource.TrySetException(operationFailure);
-
             var reported = CaptureGlobalReports(() => store.Dispatch(2));
 
-            Assert.That(localReports, Has.Count.EqualTo(2));
-            Assert.That(localReports[0], Is.SameAs(operationFailure));
-            Assert.That(localReports[1], Is.TypeOf<AggregateException>());
+            Assert.That(disposalChecks, Is.EqualTo(new[] { false }));
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<AggregateException>());
 
-            var cleanupFailure = (AggregateException)localReports[1];
+            var aggregate = (AggregateException)reported[0];
 
-            Assert.That(cleanupFailure.InnerExceptions, Is.EqualTo(new[] { cancellationFailure }));
-            Assert.That(reported, Has.Count.EqualTo(2));
-            Assert.That(reported, Has.All.TypeOf<AggregateException>());
+            Assert.That(aggregate.InnerExceptions, Is.EqualTo(new[] { operationFailure, handlerFailure }));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.CanDispose, Is.True);
+        }
 
-            var operationReport = (AggregateException)reported[0];
-            var cleanupReport = (AggregateException)reported[1];
-
-            Assert.That(
-                operationReport.InnerExceptions,
-                Is.EqualTo(new Exception[] { operationFailure, handlerFailure })
+        [Test]
+        public void PendingOperations_AfterFailure_ReportEachFailureAndDiscardSuccessfulFollowUps()
+        {
+            var first = new OperationCompletionSource<Cmd<int>>();
+            var second = new OperationCompletionSource<Cmd<int>>();
+            var third = new OperationCompletionSource<Cmd<int>>();
+            var firstFailure = new ApplicationException("First operation failed.");
+            var secondFailure = new ApplicationException("Second operation failed.");
+            var reported = new List<Exception>();
+            var scheduled = new Queue<Action>();
+            var sources = new[] { first, second, third };
+            var followUp = Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1));
+            using var store = new Store<int, int>(
+                update: (_, intent) => TransitionResult<int>.Then((_, _) => sources[intent].Task),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue,
+                reportUnhandledException: reported.Add
             );
-            Assert.That(
-                cleanupReport.InnerExceptions,
-                Is.EqualTo(new Exception[] { cleanupFailure, handlerFailure })
+
+            store.Dispatch(0);
+            store.Dispatch(1);
+            store.Dispatch(2);
+            first.TrySetResult(followUp);
+            second.TrySetException(firstFailure);
+            third.TrySetException(secondFailure);
+
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(scheduled, Has.Count.EqualTo(3));
+            Assert.That(reported, Is.Empty);
+
+            while (scheduled.Count != 0)
+            {
+                scheduled.Dequeue()();
+            }
+
+            Assert.That(store.CurrentState, Is.Zero);
+            Assert.That(reported, Is.EqualTo(new[] { firstFailure, secondFailure }));
+        }
+
+        [Test]
+        public void Dispatch_DuringNotification_RejectsDisposeWithoutFaultingStore()
+        {
+            using var store = new Store<int, int>(
+                update: (_, intent) => TransitionResult<int>.Commit(intent),
+                initialState: 0
             );
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(3));
+            bool? canDispose = null;
+            store.StateCommitted += _ =>
+            {
+                canDispose = store.CanDispose;
+                Assert.Throws<InvalidOperationException>(store.Dispose);
+            };
+
+            store.Dispatch(1);
+
+            Assert.That(canDispose, Is.False);
+            Assert.That(store.CanDispose, Is.True);
+            Assert.That(store.IsFaulted, Is.False);
         }
 
         [Test]

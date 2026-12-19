@@ -321,17 +321,20 @@ namespace Macaron.Reactor.Tests
             );
             var states = new List<int>();
             var completions = new List<Result>();
+            var canDispose = false;
             using var subscription = store.State.Subscribe(
                 onNext: state =>
                 {
                     states.Add(state);
                     store.Dispatch(1);
+                    canDispose = store.CanDispose;
                     store.Dispose();
                 },
                 onCompleted: completions.Add
             );
 
             Assert.That(store.State.CurrentValue, Is.Zero);
+            Assert.That(canDispose, Is.True);
             Assert.That(states, Is.EqualTo(new[] { 0 }));
             Assert.That(completions, Is.EqualTo(new[] { Result.Success }));
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
@@ -371,12 +374,14 @@ namespace Macaron.Reactor.Tests
             }
 
             Assert.That(reported, Is.EqualTo(new[] { stateFailure, effectFailure }));
-            Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
-            Assert.Throws<ObjectDisposedException>(() => observable.Dispatch(2));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(observable.IsFaulted, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+            Assert.Throws<InvalidOperationException>(() => observable.Dispatch(2));
         }
 
         [Test]
-        public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndKeepsStoreActive()
+        public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndFaultsStore()
         {
             var completion = new TaskCompletionSource<Cmd<int>>();
             var cancellation = new OperationCanceledException("Scheduling was canceled.");
@@ -391,15 +396,17 @@ namespace Macaron.Reactor.Tests
             );
 
             store.Dispatch(1);
-            completion.TrySetResult(Cmd<int>.None);
-            store.Dispatch(2);
+            completion.TrySetResult(Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1)));
 
             Assert.That(reported, Is.EqualTo(new[] { cancellation }));
-            Assert.That(store.State.CurrentValue, Is.EqualTo(2));
+            Assert.That(store.State.CurrentValue, Is.Zero);
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.CanDispose, Is.True);
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
         [Test]
-        public void State_WhenPendingCommandFailsInInitialObserver_CompletesBothStreamsAfterTheCallback()
+        public void State_WhenPendingCommandFailsInInitialObserver_DiscardsQueuedIntentAndCompletesOnlyOnDispose()
         {
             var completion = new TaskCompletionSource<Cmd<int, int>>();
             var operation = Cmd.Defer<int, int>(async (_, _) => await completion.Task);
@@ -418,6 +425,7 @@ namespace Macaron.Reactor.Tests
             using var states = store.State.Subscribe(
                 onNext: _ =>
                 {
+                    store.Dispatch(2);
                     completion.TrySetException(failure);
                     notifications.Add("Initial callback finished");
                 },
@@ -425,11 +433,50 @@ namespace Macaron.Reactor.Tests
             );
 
             Assert.That(reportedFailures, Is.EqualTo(new[] { failure }));
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(store.State.CurrentValue, Is.EqualTo(1));
+            Assert.That(notifications, Is.EqualTo(new[] { "Initial callback finished" }));
+            Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
+
+            store.Dispose();
+
             Assert.That(
                 notifications,
                 Is.EqualTo(new[] { "Initial callback finished", "State completed", "Effects completed" })
             );
             Assert.Throws<ObjectDisposedException>(() => store.Dispatch(2));
+        }
+
+        [Test]
+        public void FaultedStore_AllowsNewSubscribersAndCompletesOnExplicitDisposal()
+        {
+            var failure = new ApplicationException("Update failed.");
+            using var store = new ObservableStore<int, int, string>(
+                update: (_, intent) => intent == 1 ? TransitionResult<int, string>.Commit(intent) : throw failure,
+                initialState: 0
+            );
+            IObservableStore<int, int> view = store;
+            var states = new List<int>();
+            var effects = new List<string>();
+            var completions = new List<Result>();
+
+            store.Dispatch(1);
+            var thrown = Assert.Throws<ApplicationException>(() => store.Dispatch(2));
+            using var state = view.State.Subscribe(states.Add, completions.Add);
+            using var effect = store.Effects.Subscribe(effects.Add, completions.Add);
+
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(view.IsFaulted, Is.True);
+            Assert.That(store.CanDispose, Is.True);
+            Assert.That(states, Is.EqualTo(new[] { 1 }));
+            Assert.That(effects, Is.Empty);
+            Assert.That(completions, Is.Empty);
+
+            store.Dispose();
+
+            Assert.That(completions, Is.EqualTo(new[] { Result.Success, Result.Success }));
+            Assert.That(view.IsFaulted, Is.False);
+            Assert.That(store.CanDispose, Is.False);
         }
     }
 }
