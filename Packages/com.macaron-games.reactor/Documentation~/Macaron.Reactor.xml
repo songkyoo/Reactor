@@ -196,7 +196,10 @@
         </member>
         <member name="P:Macaron.Reactor.Store.UnhandledExceptionHandler">
             <summary>개별 처리기가 없거나 예외를 던질 때 사용하는 전역 처리기</summary>
-            <remarks>기본값은 Debug.LogException이다. 여러 스레드에서 동시에 호출될 수 있으며 예외를 던지지 않아야 한다.</remarks>
+            <remarks>
+                기본값은 null이다. 전역 처리기가 없으면 보고할 예외의 스택을 보존해 다시 던진다.
+                전역 처리기는 여러 스레드에서 동시에 호출될 수 있으며 예외를 던지지 않아야 한다.
+            </remarks>
         </member>
         <member name="T:Macaron.Reactor.Store`2">
             <summary>상태를 관리하고 인텐트를 순서대로 처리하는 Store</summary>
@@ -207,15 +210,20 @@
             <summary>현재 스레드를 소유 스레드로 지정해 Store를 생성한다.</summary>
             <param name="update">현재 상태와 인텐트로 전이 결과를 결정하는 함수</param>
             <param name="initialState">첫 인텐트를 처리하기 전의 상태</param>
-            <param name="scheduleAsyncCompletion">대기 중이던 작업의 후속 명령이나 실패 통보를 소유 스레드에 예약한다. 생략하면 await가 재개된 스레드에서 처리한다. 이미 완료된 작업이나 후속 명령 없이 성공한 작업에는 호출하지 않는다.</param>
+            <param name="scheduleAsyncCompletion">
+                await가 소유 스레드 밖에서 재개되고 후속 명령이나 실패 통보가 있을 때 호출한다.
+                받은 콜백을 소유 스레드에서 한 번 실행하도록 비동기로 예약한다. 콜백의 예외를 예약 호출로 돌려보내지 않는다.
+                생략하면 await가 재개된 스레드에서 처리한다.
+            </param>
             <param name="reportUnhandledException">
                 대기 중이던 작업의 실패와 완료 처리나 예약 중 발생한 예외를 받는다.
-                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다.
+                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다. 두 처리기가 모두 없으면 예외를 다시 던진다.
             </param>
             <remarks>
                 호출자에게 던진 예외는 중복 보고하지 않는다.
                 개별 예외 처리기는 여러 스레드에서 동시에 호출될 수 있다.
-                처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 전역 처리기에 전달한다.
+                개별 처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 만든다.
+                전역 처리기가 있으면 이 예외를 전달하고 없으면 그대로 던진다.
             </remarks>
         </member>
         <member name="P:Macaron.Reactor.Store`2.CanDispose">
@@ -253,30 +261,40 @@
             <summary>현재 스레드를 소유 스레드로 지정해 Store를 생성한다.</summary>
             <param name="update">현재 상태와 인텐트로 전이 결과를 결정하는 함수</param>
             <param name="initialState">첫 인텐트를 처리하기 전의 상태</param>
-            <param name="scheduleAsyncCompletion">대기 중이던 작업의 후속 명령이나 실패 통보를 소유 스레드에 예약한다. 생략하면 await가 재개된 스레드에서 처리한다. 이미 완료된 작업이나 후속 명령 없이 성공한 작업에는 호출하지 않는다.</param>
+            <param name="scheduleAsyncCompletion">
+                await가 소유 스레드 밖에서 재개되고 후속 명령이나 실패 통보가 있을 때 호출한다.
+                받은 콜백을 소유 스레드에서 한 번 실행하도록 비동기로 예약한다. 콜백의 예외를 예약 호출로 돌려보내지 않는다.
+                생략하면 await가 재개된 스레드에서 처리한다.
+            </param>
             <param name="reportUnhandledException">
                 대기 중이던 작업의 실패와 완료 처리나 예약 중 발생한 예외를 받는다.
-                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다.
+                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다. 두 처리기가 모두 없으면 예외를 다시 던진다.
             </param>
             <remarks>
                 호출자에게 던진 예외는 중복 보고하지 않는다.
                 개별 예외 처리기는 여러 스레드에서 동시에 호출될 수 있다.
-                처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 전역 처리기에 전달한다.
+                개별 처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 만든다.
+                전역 처리기가 있으면 이 예외를 전달하고 없으면 그대로 던진다.
             </remarks>
         </member>
         <member name="M:Macaron.Reactor.Store`3.#ctor(Macaron.Reactor.Update{`0,`1,`2},`0,System.Action{System.Action},System.Action{System.Exception})">
             <summary>현재 스레드를 소유 스레드로 지정해 Store를 생성한다.</summary>
             <param name="update">현재 상태와 인텐트로 전이 결과를 결정하고 effects로 이펙트를 예약할 수 있는 함수</param>
             <param name="initialState">첫 인텐트를 처리하기 전의 상태</param>
-            <param name="scheduleAsyncCompletion">대기 중이던 작업의 후속 명령이나 실패 통보를 소유 스레드에 예약한다. 생략하면 await가 재개된 스레드에서 처리한다. 이미 완료된 작업이나 후속 명령 없이 성공한 작업에는 호출하지 않는다.</param>
+            <param name="scheduleAsyncCompletion">
+                await가 소유 스레드 밖에서 재개되고 후속 명령이나 실패 통보가 있을 때 호출한다.
+                받은 콜백을 소유 스레드에서 한 번 실행하도록 비동기로 예약한다. 콜백의 예외를 예약 호출로 돌려보내지 않는다.
+                생략하면 await가 재개된 스레드에서 처리한다.
+            </param>
             <param name="reportUnhandledException">
                 대기 중이던 작업의 실패와 완료 처리나 예약 중 발생한 예외를 받는다.
-                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다.
+                생략하면 보고 시점의 Store.UnhandledExceptionHandler를 사용한다. 두 처리기가 모두 없으면 예외를 다시 던진다.
             </param>
             <remarks>
                 호출자에게 던진 예외는 중복 보고하지 않는다.
                 개별 예외 처리기는 여러 스레드에서 동시에 호출될 수 있다.
-                처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 전역 처리기에 전달한다.
+                개별 처리기가 예외를 던지면 원래 예외와 처리기 예외를 순서대로 담은 AggregateException을 만든다.
+                전역 처리기가 있으면 이 예외를 전달하고 없으면 그대로 던진다.
             </remarks>
         </member>
         <member name="P:Macaron.Reactor.Store`3.CanDispose">

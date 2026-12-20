@@ -3,36 +3,23 @@
 #nullable enable
 
 using System;
-using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+#if UNITY_6000_0_OR_NEWER && !REACTOR_UNITASK && !REACTOR_AWAITABLE
+using System.Collections;
 using UnityEngine.TestTools;
+#endif
 
+using static Macaron.Reactor.Tests.StoreTestContext;
 using static Macaron.Reactor.TransitionResult<int, string>;
 
 namespace Macaron.Reactor.Tests
 {
     public sealed class StoreThreadingTests
     {
-        private static void DispatchWithoutSynchronizationContext(Store<int, int, string> store, int intent)
-        {
-            // 워커에서 완료 처리가 시작되도록 ValueTask가 Unity 컨텍스트를 캡처하지 않게 한다.
-            var context = SynchronizationContext.Current;
-
-            try
-            {
-                SynchronizationContext.SetSynchronizationContext(null);
-                store.Dispatch(intent);
-            }
-            finally
-            {
-                SynchronizationContext.SetSynchronizationContext(context);
-            }
-        }
-
         [Test]
         public void Dispatch_FromAnotherThread_ThrowsBeforeUpdatingState()
         {
@@ -44,7 +31,7 @@ namespace Macaron.Reactor.Tests
             var dispatch = Task.Run(() => store.Dispatch(1));
             var failure = Assert.Throws<InvalidOperationException>(() => dispatch.GetAwaiter().GetResult());
 
-            Assert.That(failure.Message, Does.StartWith("Dispatch must run on the thread that created the store"));
+            Assert.That(failure!.Message, Does.StartWith("Dispatch must run on the thread that created the store"));
             Assert.That(store.CurrentState, Is.Zero);
         }
 
@@ -88,7 +75,7 @@ namespace Macaron.Reactor.Tests
             Assert.That(state, Is.EqualTo(1));
         }
 
-#if !REACTOR_UNITASK && !REACTOR_AWAITABLE
+#if UNITY_6000_0_OR_NEWER && !REACTOR_UNITASK && !REACTOR_AWAITABLE
         [UnityTest]
         public IEnumerator ValueTask_WhenWorkerCompletesTask_ResumesOnCapturedUnityContext()
         {
@@ -97,9 +84,11 @@ namespace Macaron.Reactor.Tests
             var followUp = Cmd.Apply<int>(static state => TransitionResult<int>.Commit(state + 10));
             var ownerThread = Environment.CurrentManagedThreadId;
             var commitThreads = new List<int>();
+            var scheduled = new ConcurrentQueue<Action>();
             using var store = new Store<int, int>(
                 update: (state, intent) => TransitionResult<int>.Commit(state + intent, then: operation),
-                initialState: 0
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
             );
             store.StateCommitted += _ => commitThreads.Add(Environment.CurrentManagedThreadId);
 
@@ -112,6 +101,7 @@ namespace Macaron.Reactor.Tests
             yield return null;
 
             Assert.That(store.CurrentState, Is.EqualTo(11));
+            Assert.That(scheduled, Is.Empty);
             Assert.That(commitThreads, Is.EqualTo(new[] { ownerThread, ownerThread }));
         }
 #endif
@@ -347,7 +337,7 @@ namespace Macaron.Reactor.Tests
 
             Assert.That(scheduled.TryDequeue(out var callback), Is.True);
 
-            callback();
+            callback!();
 
             Assert.That(stateBeforeCallback, Is.EqualTo(1));
             Assert.That(store.CurrentState, Is.EqualTo(11));
@@ -435,22 +425,20 @@ namespace Macaron.Reactor.Tests
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
             var operationFailure = new ApplicationException("Operation failed.");
             var schedulingFailure = new InvalidOperationException("Scheduler failed after invoking completion.");
+            using var scheduler = new ThrowAfterCompletionScheduler(schedulingFailure);
             var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (_, _) => Then(operation),
                 initialState: 0,
-                scheduleAsyncCompletion: callback =>
-                {
-                    callback();
-
-                    throw schedulingFailure;
-                },
+                scheduleAsyncCompletion: scheduler.Post,
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
-            completionSource.TrySetException(operationFailure);
+            var worker = Task.Run(() => completionSource.TrySetException(operationFailure));
+            scheduler.RunOnOwner();
+            worker.GetAwaiter().GetResult();
 
             Assert.That(reported, Is.EqualTo(new Exception[] { operationFailure, schedulingFailure }));
             Assert.That(store.IsFaulted, Is.True);
@@ -478,9 +466,9 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
+            DispatchWithoutSynchronizationContext(store, 1);
 
-            completionSource.TrySetResult(followUp);
+            Task.Run(() => completionSource.TrySetResult(followUp)).GetAwaiter().GetResult();
 
             Assert.That(scheduled.TryDequeue(out var callback), Is.True);
 
@@ -496,27 +484,167 @@ namespace Macaron.Reactor.Tests
         {
             var completion = new OperationCompletionSource<Cmd<int>>();
             var failure = new ApplicationException("Scheduler failed after completion.");
+            using var scheduler = new ThrowAfterCompletionScheduler(failure);
             var followUp = Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 10));
             var reported = new List<Exception>();
             using var store = new Store<int, int, string>(
                 update: (state, intent) => intent == 1 ? Then((_, _) => completion.Task) : Commit(state + intent),
                 initialState: 0,
-                scheduleAsyncCompletion: callback =>
-                {
-                    callback();
-
-                    throw failure;
-                },
+                scheduleAsyncCompletion: scheduler.Post,
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
-            completion.TrySetResult(followUp);
+            DispatchWithoutSynchronizationContext(store, 1);
+
+            var worker = Task.Run(() => completion.TrySetResult(followUp));
+            scheduler.RunOnOwner();
+            worker.GetAwaiter().GetResult();
             store.Dispatch(2);
 
             Assert.That(reported, Is.EqualTo(new[] { failure }));
             Assert.That(store.IsFaulted, Is.False);
             Assert.That(store.CurrentState, Is.EqualTo(12));
+        }
+
+        [Test]
+        public void AsyncFailure_OnOwner_BypassesSchedulerAndReportsOnce()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var failure = new ApplicationException("Owner operation failed.");
+            var scheduled = new Queue<Action>();
+            using var store = new Store<int, int>(
+                update: (_, _) => TransitionResult<int>.Then((_, _) => completion.Task),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            store.Dispatch(1);
+            var reported = CaptureGlobalReports(() => completion.TrySetException(failure));
+
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(scheduled, Is.Empty);
+            Assert.That(reported, Is.EqualTo(new[] { failure }));
+        }
+
+        [Test]
+        public void AsyncFailure_WithoutHandlers_RethrowsOriginalFromScheduledCallbackOnce()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var failure = new ApplicationException("Worker operation failed.");
+            var scheduled = new ConcurrentQueue<Action>();
+            using var store = new Store<int, int>(
+                update: (_, _) => TransitionResult<int>.Then((_, _) => completion.Task),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue
+            );
+
+            Assert.That(Store.UnhandledExceptionHandler, Is.Null);
+            DispatchWithoutSynchronizationContext(store, 1);
+            Task.Run(() => completion.TrySetException(failure)).GetAwaiter().GetResult();
+
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(scheduled.TryDequeue(out var callback), Is.True);
+
+            var thrown = Assert.Throws<ApplicationException>(() => callback!());
+
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.DoesNotThrow(() => callback!());
+        }
+
+        [Test]
+        public void AsyncFailure_WhenLocalHandlerFailsWithoutGlobalHandler_ThrowsBothFailures()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var failure = new ApplicationException("Operation failed.");
+            var handlerFailure = new InvalidOperationException("Local handler failed.");
+            var scheduled = new ConcurrentQueue<Action>();
+            using var store = new Store<int, int>(
+                update: (_, _) => TransitionResult<int>.Then((_, _) => completion.Task),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue,
+                reportUnhandledException: _ => throw handlerFailure
+            );
+
+            DispatchWithoutSynchronizationContext(store, 1);
+            Task.Run(() => completion.TrySetException(failure)).GetAwaiter().GetResult();
+
+            Assert.That(scheduled.TryDequeue(out var callback), Is.True);
+
+            var thrown = Assert.Throws<AggregateException>(() => callback!());
+
+            Assert.That(thrown!.InnerExceptions, Is.EqualTo(new Exception[] { failure, handlerFailure }));
+        }
+
+        [Test]
+        public void AsyncFollowUp_WhenScheduledTransitionThrowsCancellation_ReportsWrappedFailure()
+        {
+            var completion = new OperationCompletionSource<Cmd<int>>();
+            var failure = new OperationCanceledException();
+            var followUp = Cmd.Apply<int>(_ => throw failure);
+            var scheduled = new ConcurrentQueue<Action>();
+            var reported = new List<Exception>();
+            using var store = new Store<int, int>(
+                update: (_, _) => TransitionResult<int>.Then((_, _) => completion.Task),
+                initialState: 0,
+                scheduleAsyncCompletion: scheduled.Enqueue,
+                reportUnhandledException: reported.Add
+            );
+
+            DispatchWithoutSynchronizationContext(store, 1);
+            Task.Run(() => completion.TrySetResult(followUp)).GetAwaiter().GetResult();
+
+            Assert.That(scheduled.TryDequeue(out var callback), Is.True);
+
+            callback!();
+
+            Assert.That(store.IsFaulted, Is.True);
+            Assert.That(reported, Has.Count.EqualTo(1));
+            Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
+            Assert.That(reported[0].InnerException, Is.SameAs(failure));
+        }
+
+        // 소유 스레드가 콜백을 먼저 실행하고 워커가 그 뒤에 예약 예외를 던지는 순서를 재현한다.
+        private sealed class ThrowAfterCompletionScheduler : IDisposable
+        {
+            private readonly Exception _failure;
+            private readonly BlockingCollection<Action> _callbacks = new();
+            private readonly ManualResetEventSlim _completed = new();
+
+            public ThrowAfterCompletionScheduler(Exception failure)
+            {
+                _failure = failure;
+            }
+
+            public void Post(Action callback)
+            {
+                _callbacks.Add(callback);
+
+                if (!_completed.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("The owner thread did not run the callback.");
+                }
+
+                throw _failure;
+            }
+
+            public void RunOnOwner()
+            {
+                try
+                {
+                    Assert.That(_callbacks.TryTake(out var callback, TimeSpan.FromSeconds(5)), Is.True);
+                    callback!();
+                }
+                finally
+                {
+                    _completed.Set();
+                }
+            }
+
+            public void Dispose()
+            {
+                _completed.Dispose();
+                _callbacks.Dispose();
+            }
         }
     }
 }

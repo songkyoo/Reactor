@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using R3;
@@ -383,20 +384,42 @@ namespace Macaron.Reactor.Tests
         [Test]
         public void Dispatch_WhenSchedulerThrowsCancellation_ReportsOriginalExceptionAndFaultsStore()
         {
+            // async 람다가 소유 스레드로 먼저 복귀하지 않도록 각 프로바이더의 작업을 직접 반환한다.
+#if REACTOR_UNITASK
+            var completion = new Cysharp.Threading.Tasks.UniTaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Task);
+#elif REACTOR_AWAITABLE
+            var completion = new UnityEngine.AwaitableCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => completion.Awaitable);
+#else
             var completion = new TaskCompletionSource<Cmd<int>>();
+            var operation = Cmd.Defer<int>((_, _) => new ValueTask<Cmd<int>>(completion.Task));
+#endif
             var cancellation = new OperationCanceledException("Scheduling was canceled.");
             var reported = new List<Exception>();
             using var store = new ObservableStore<int, int>(
                 update: (_, intent) => intent == 1
-                    ? TransitionResult<int>.Then(async (_, _) => await completion.Task)
+                    ? TransitionResult<int>.Then(operation)
                     : TransitionResult<int>.Commit(intent),
                 initialState: 0,
                 scheduleAsyncCompletion: _ => throw cancellation,
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(1);
-            completion.TrySetResult(Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1)));
+            var context = SynchronizationContext.Current;
+            var followUp = Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1));
+
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+                store.Dispatch(1);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+            }
+
+            Task.Run(() => completion.TrySetResult(followUp)).GetAwaiter().GetResult();
 
             Assert.That(reported, Is.EqualTo(new[] { cancellation }));
             Assert.That(store.State.CurrentValue, Is.Zero);

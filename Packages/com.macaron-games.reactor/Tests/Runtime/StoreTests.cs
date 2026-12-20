@@ -7,34 +7,16 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
-using UnityEngine.TestTools;
 
+using static Macaron.Reactor.Tests.StoreTestContext;
 using static Macaron.Reactor.TransitionResult<int, string>;
 
 namespace Macaron.Reactor.Tests
 {
     public sealed class StoreTests
     {
-        private static List<Exception> CaptureGlobalReports(Action action)
-        {
-            var reported = new List<Exception>();
-            var previousHandler = Store.UnhandledExceptionHandler;
-
-            Store.UnhandledExceptionHandler = reported.Add;
-
-            try
-            {
-                action();
-            }
-            finally
-            {
-                Store.UnhandledExceptionHandler = previousHandler;
-            }
-
-            return reported;
-        }
-
         [Test]
         public void SchedulingFailure_WhenLocalHandlerThrows_ReportsBothFailuresAndFaultsStore()
         {
@@ -50,10 +32,14 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: _ => throw handlerFailure
             );
 
-            store.Dispatch(1);
-
             var followUp = Cmd.Apply<int>(state => TransitionResult<int>.Commit(state + 1));
-            var reported = CaptureGlobalReports(() => completion.TrySetResult(followUp));
+
+            DispatchWithoutSynchronizationContext(store, 1);
+
+            var reported = CaptureGlobalReports(() =>
+            {
+                Task.Run(() => completion.TrySetResult(followUp)).GetAwaiter().GetResult();
+            });
 
             Assert.That(store.IsFaulted, Is.True);
             Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
@@ -518,11 +504,8 @@ namespace Macaron.Reactor.Tests
             Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void PendingOperation_WhenFollowUpThrowsCancellation_ReportsDispatchFailureAndFaultsStore(
-            bool withScheduler
-        )
+        [Test]
+        public void PendingOperation_WhenOwnerFollowUpThrowsCancellation_BypassesSchedulerAndReportsFailure()
         {
             var completionSource = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completionSource.Task);
@@ -532,23 +515,14 @@ namespace Macaron.Reactor.Tests
             using var store = new Store<int, int, string>(
                 update: (state, _) => Commit(state, then: operation),
                 initialState: 0,
-                scheduleAsyncCompletion: withScheduler ? scheduled.Enqueue : null
+                scheduleAsyncCompletion: scheduled.Enqueue
             );
 
             store.Dispatch(1);
 
-            var reported = CaptureGlobalReports(() =>
-            {
-                completionSource.TrySetResult(followUp);
+            var reported = CaptureGlobalReports(() => completionSource.TrySetResult(followUp));
 
-                if (withScheduler)
-                {
-                    var resume = scheduled.Dequeue();
-
-                    resume();
-                }
-            });
-
+            Assert.That(scheduled, Is.Empty);
             Assert.That(reported, Has.Count.EqualTo(1));
             Assert.That(reported[0], Is.TypeOf<InvalidOperationException>());
             Assert.That(reported[0].InnerException, Is.SameAs(cancellation));
@@ -704,8 +678,8 @@ namespace Macaron.Reactor.Tests
                 scheduleAsyncCompletion: scheduled.Enqueue
             );
 
-            store.Dispatch(1);
-            completion.TrySetCanceled();
+            DispatchWithoutSynchronizationContext(store, 1);
+            Task.Run(() => completion.TrySetCanceled()).GetAwaiter().GetResult();
 
             Assert.That(store.IsFaulted, Is.True);
             Assert.Throws<InvalidOperationException>(() => store.Dispatch(2));
@@ -1025,12 +999,16 @@ namespace Macaron.Reactor.Tests
                 reportUnhandledException: reported.Add
             );
 
-            store.Dispatch(0);
-            store.Dispatch(1);
-            store.Dispatch(2);
-            first.TrySetResult(followUp);
-            second.TrySetException(firstFailure);
-            third.TrySetException(secondFailure);
+            DispatchWithoutSynchronizationContext(store, 0);
+            DispatchWithoutSynchronizationContext(store, 1);
+            DispatchWithoutSynchronizationContext(store, 2);
+
+            Task.Run(() =>
+            {
+                first.TrySetResult(followUp);
+                second.TrySetException(firstFailure);
+                third.TrySetException(secondFailure);
+            }).GetAwaiter().GetResult();
 
             Assert.That(store.IsFaulted, Is.True);
             Assert.That(scheduled, Has.Count.EqualTo(3));
@@ -1195,11 +1173,12 @@ namespace Macaron.Reactor.Tests
             store.Dispatch(1);
             store.Dispose();
 
-            var completed = completionSource.TrySetResult(followUp);
+            var completed = false;
+            var reports = CaptureGlobalReports(() => completed = completionSource.TrySetResult(followUp));
 
             Assert.That(completed, Is.True);
             Assert.That(store.CurrentState, Is.EqualTo(1));
-            LogAssert.NoUnexpectedReceived();
+            Assert.That(reports, Is.Empty);
         }
 
         [Test]
@@ -1255,12 +1234,12 @@ namespace Macaron.Reactor.Tests
                 () => completed = completionSource.TrySetResult(followUp)
             );
 
-            store.Dispose();
+            var reports = CaptureGlobalReports(store.Dispose);
 
             Assert.That(completed, Is.True);
             Assert.That(store.CurrentState, Is.EqualTo(1));
             Assert.That(effects, Is.Empty);
-            LogAssert.NoUnexpectedReceived();
+            Assert.That(reports, Is.Empty);
         }
     }
 }

@@ -105,7 +105,7 @@ namespace Macaron.Reactor.Tests
         }
 
         [Test]
-        public void Dispatch_WhenAsyncCommandCompletes_AppliesFollowUpAfterScheduledCallback()
+        public void Dispatch_WhenAsyncCommandResumesOnOwner_AppliesFollowUpWithoutScheduling()
         {
             var completion = new OperationCompletionSource<Cmd<int>>();
             var operation = Cmd.Defer<int>((_, _) => completion.Task);
@@ -127,12 +127,8 @@ namespace Macaron.Reactor.Tests
             store.Dispatch(2);
             completion.TrySetResult(followUp);
 
-            Assert.That(store.CurrentState, Is.EqualTo(3));
-            Assert.That(callbacks, Has.Count.EqualTo(1));
-
-            var resume = callbacks.Dequeue();
-
-            resume();
+            Assert.That(store.CurrentState, Is.EqualTo(30));
+            Assert.That(callbacks, Is.Empty);
 
             store.StateCommitted -= committedStates.Add;
 

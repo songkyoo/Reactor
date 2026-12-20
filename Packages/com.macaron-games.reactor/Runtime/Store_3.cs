@@ -537,59 +537,66 @@ namespace Macaron.Reactor
                 return;
             }
 
-            if (_scheduleAsyncCompletion is { } schedule)
-            {
-                // 스케줄러가 있을 때만 콜백을 생성하도록 블록 안에서 완료 결과를 캡처한다.
-                var completion = (nextCmd, operationFailure);
-                var completionClaimed = 0;
-
-                try
-                {
-                    schedule(CompleteScheduledOperation);
-                }
-                catch (Exception schedulingFailure)
-                {
-                    // 스케줄러가 예외를 던진 뒤에도 등록된 콜백이 실행될 수 있다.
-                    // 완료 콜백과 스케줄링 예외 처리 중 먼저 완료를 맡은 쪽만 작업 결과를 처리한다.
-                    var completionWasPending = Interlocked.Exchange(ref completionClaimed, 1) == 0;
-
-                    if (completionWasPending && operationFailure is not null)
-                    {
-                        ReportUnhandledException(new AggregateException(
-                            "The asynchronous command failed, and scheduling its completion also failed.",
-                            operationFailure,
-                            schedulingFailure
-                        ));
-
-                        return;
-                    }
-
-                    if (completionWasPending)
-                    {
-                        // 완료 콜백이 먼저 시작됐다면 후속 명령의 처리 결과를 유지한다.
-                        MarkFaulted();
-                    }
-
-                    ReportUnhandledException(schedulingFailure);
-                }
-
-                #region Local Functions
-                void CompleteScheduledOperation()
-                {
-                    // ReSharper disable once AccessToModifiedClosure
-                    if (Interlocked.Exchange(ref completionClaimed, 1) != 0)
-                    {
-                        return;
-                    }
-
-                    CompleteAsyncOperation(completion.nextCmd, completion.operationFailure);
-                }
-                #endregion
-            }
-            else
+            if (IsOwnerThread || _scheduleAsyncCompletion is null)
             {
                 CompleteAsyncOperation(nextCmd, operationFailure);
+
+                return;
             }
+
+            ScheduleAsyncCompletion(_scheduleAsyncCompletion, nextCmd, operationFailure);
+        }
+
+        private void ScheduleAsyncCompletion(
+            Action<Action> schedule,
+            Cmd<TState, TEffect> nextCmd,
+            Exception? operationFailure
+        )
+        {
+            var completionClaimed = 0;
+
+            try
+            {
+                schedule(CompleteScheduledOperation);
+            }
+            catch (Exception schedulingFailure)
+            {
+                // 스케줄러가 예외를 던진 뒤에도 등록된 콜백이 실행될 수 있다.
+                // 완료 콜백과 스케줄링 예외 처리 중 먼저 완료를 맡은 쪽만 작업 결과를 처리한다.
+                var completionWasPending = Interlocked.Exchange(ref completionClaimed, 1) == 0;
+
+                if (completionWasPending && operationFailure is not null)
+                {
+                    ReportUnhandledException(new AggregateException(
+                        "The asynchronous command failed, and scheduling its completion also failed.",
+                        operationFailure,
+                        schedulingFailure
+                    ));
+
+                    return;
+                }
+
+                if (completionWasPending)
+                {
+                    // 완료 콜백이 먼저 시작됐다면 후속 명령의 처리 결과를 유지한다.
+                    MarkFaulted();
+                }
+
+                ReportUnhandledException(schedulingFailure);
+            }
+
+            #region Local Functions
+            void CompleteScheduledOperation()
+            {
+                // ReSharper disable once AccessToModifiedClosure
+                if (Interlocked.Exchange(ref completionClaimed, 1) != 0)
+                {
+                    return;
+                }
+
+                CompleteAsyncOperation(nextCmd, operationFailure);
+            }
+            #endregion
         }
 
         private void CompleteAsyncOperation(Cmd<TState, TEffect> nextCmd, Exception? operationFailure)
@@ -653,7 +660,7 @@ namespace Macaron.Reactor
         {
             if (_reportUnhandledException is null)
             {
-                Store.UnhandledExceptionHandler(exception);
+                Store.ReportUnhandledException(exception);
 
                 return;
             }
@@ -664,7 +671,7 @@ namespace Macaron.Reactor
             }
             catch (Exception reportingException)
             {
-                Store.UnhandledExceptionHandler(new AggregateException(
+                Store.ReportUnhandledException(new AggregateException(
                     "The store failed to report an unhandled exception.",
                     exception,
                     reportingException
