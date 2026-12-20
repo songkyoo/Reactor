@@ -1,0 +1,6 @@
+<Project>
+  <!-- 일반 프로젝트 참조로 패키징하면 코어의 버전이 최솟값으로만 기록된다. -->
+  <Target Name="RequireReactorPackageBuild" BeforeTargets="GenerateNuspec" Condition="'$(PackWithLocalCore)' != 'true'">
+    <Error Text="Use scripts/Pack.ps1 to pack both Reactor packages with the version from package.json." />
+  </Target>
+</Project>

@@ -1,14 +1,11 @@
-/[Ll]ibrary/
-/[Ll]ogs/
-/[Oo]bj/
-/[Tt]emp/
-/[Uu]ser[Ss]ettings/
+bin/
+obj/
+TestResults/
+/nupkg/
 
 .DS_Store
 .vs
 .vscode
 .idea
 
-*.csproj
-*.sln
 *.user

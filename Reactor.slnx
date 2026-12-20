@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Reactor/Macaron.Reactor.csproj" />
+    <Project Path="src/Reactor.R3/Macaron.Reactor.R3.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Reactor.Tests/Macaron.Reactor.Tests.csproj" />
+    <Project Path="tests/Reactor.R3.Tests/Macaron.Reactor.R3.Tests.csproj" />
+  </Folder>
+</Solution>
